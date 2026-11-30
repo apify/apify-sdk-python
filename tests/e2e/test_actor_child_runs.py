@@ -16,40 +16,57 @@ if TYPE_CHECKING:
 async def test_named_child_run_is_reattached_after_reboot(
     make_actor: MakeActorFunction,
     run_actor: RunActorFunction,
+    apify_client_async: ApifyClientAsync,
 ) -> None:
-    """A named child run started before a reboot is listed after it and reattached by a named call."""
+    """A named call cut off by a reboot of the parent reattaches to the child run and continues its log redirect."""
+    child_line_count = 75
 
     async def main() -> None:
         async with Actor:
             actor_input = (await Actor.get_input()) or {}
             if actor_input.get('is_child') is True:
-                await asyncio.sleep(20)
+                for index in range(actor_input['line_count']):
+                    Actor.log.info('child-line-%02d', index)
+                    await asyncio.sleep(1)
                 return
+
+            async def reboot_during_call() -> None:
+                await asyncio.sleep(30)
+                Actor.log.info('parent-rebooting')
+                await Actor.reboot()
+
+            # The reboot stands in for a migration of the parent while it waits for the child. Only the first attempt
+            # of the parent has no child run recorded.
+            reboot_task = None if Actor.child_runs else asyncio.create_task(reboot_during_call())
 
             actor_id = Actor.configuration.actor_id or ''
-            child_run_id = await Actor.get_value('child_run_id')
+            child_input = {'is_child': True, 'line_count': actor_input['line_count']}
+            run = await Actor.call(actor_id=actor_id, run_input=child_input, run_name='child')
 
-            if child_run_id is None:
-                run = await Actor.start(actor_id=actor_id, run_input={'is_child': True}, run_name='child')
-                await Actor.set_value('child_run_id', run.id)
-                await Actor.reboot()
-                return
-
-            child_runs = Actor.child_runs
-            assert child_runs.keys() == {'child'}, f'child_runs={child_runs}'
-            assert child_runs['child'].resource_id == child_run_id, f'child_runs={child_runs}'
-
-            run = await Actor.call(actor_id=actor_id, run_input={'is_child': True}, run_name='child')
-            assert run is not None, 'run is None'
-            assert run.id == child_run_id, f'run.id={run.id}, child_run_id={child_run_id}'
+            assert reboot_task is None, 'The call finished before the parent rebooted.'
             assert run.status == 'SUCCEEDED', f'run.status={run.status}'
+            assert Actor.child_runs['child'].resource_id == run.id, f'child_runs={Actor.child_runs}'
 
     actor = await make_actor(label='child-run-reattach', main_func=main)
-    run_result = await run_actor(actor)
+    run_result = await run_actor(actor, run_input={'line_count': child_line_count})
 
     assert run_result.status == 'SUCCEEDED'
     # The parent run and the one child run it reattached to.
     assert (await actor.runs().list()).total == 2
+
+    parent_log = await apify_client_async.run(run_result.id).log().get()
+    assert parent_log is not None
+    log_before_reboot, _, _ = parent_log.partition('parent-rebooting')
+    child_lines = [f'child-line-{index:02d}' for index in range(child_line_count)]
+
+    missing_lines = [line for line in child_lines if line not in parent_log]
+    assert missing_lines == []
+
+    # A line redirected while the parent was shutting down can be redirected again, an earlier one cannot.
+    lines_before_reboot = [line for line in child_lines if line in log_before_reboot]
+    assert lines_before_reboot != []
+    repeated_lines = [line for line in lines_before_reboot if parent_log.count(line) > 1]
+    assert repeated_lines == []
 
 
 async def test_named_aborted_child_run_is_resurrected_after_reboot(

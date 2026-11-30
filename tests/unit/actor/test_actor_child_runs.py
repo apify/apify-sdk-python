@@ -594,6 +594,42 @@ async def test_persist_state_event_records_log_redirect_in_progress(
     assert stored == {'scrape-eu': stored_record('new-run', 'READY', log_redirected_at=LOG_REDIRECTED_AT)}
 
 
+async def test_reboot_records_log_redirect_in_progress(
+    apify_client_async_patcher: ApifyClientAsyncPatcher, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`Actor.reboot` stores the last log line redirected so far before it reboots the run."""
+    is_waiting = asyncio.Event()
+    can_finish = asyncio.Event()
+
+    async def wait_for_finish(*_args: Any, **_kwargs: Any) -> Run:
+        is_waiting.set()
+        await can_finish.wait()
+        return make_run('new-run', 'SUCCEEDED')
+
+    async def reboot_run(*_args: Any, **_kwargs: Any) -> None:
+        kvs = await Actor.open_key_value_store()
+        stored_at_reboot.update(await kvs.get_value(CHILD_RUNS_KEY))
+
+    stored_at_reboot: dict[str, Any] = {}
+    apify_client_async_patcher.patch('actor', 'start', return_value=make_run('new-run', 'READY'))
+    apify_client_async_patcher.patch('run', 'wait_for_finish', replacement_method=wait_for_finish)
+    apify_client_async_patcher.patch('run', 'get_status_message_watcher', return_value=MagicMock())
+    apify_client_async_patcher.patch('run', 'get_streamed_log', return_value=make_streamed_log(LOG_REDIRECTED_AT))
+    apify_client_async_patcher.patch('run', 'reboot', replacement_method=reboot_run)
+
+    async with Actor:
+        call = asyncio.create_task(Actor.call('some-actor', run_name='scrape-eu'))
+        await is_waiting.wait()
+        # `Configuration.is_at_home` stays false, so that the default KVS stays local.
+        monkeypatch.setattr(_ActorType, 'is_at_home', Mock(return_value=True))
+        monkeypatch.setattr(Actor.configuration, 'actor_run_id', 'parent-run')
+        await Actor.reboot(custom_after_sleep=timedelta(milliseconds=1))
+        can_finish.set()
+        await call
+
+    assert stored_at_reboot == {'scrape-eu': stored_record('new-run', 'READY', log_redirected_at=LOG_REDIRECTED_AT)}
+
+
 async def test_cancelled_named_call_records_last_redirected_log_line(
     apify_client_async_patcher: ApifyClientAsyncPatcher,
 ) -> None:
