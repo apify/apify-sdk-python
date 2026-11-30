@@ -242,6 +242,11 @@ context = 7
 # Minimal defense against supply-chain attacks.
 exclude-newer = "24 hours"
 
+[tool.uv.sources]
+# TODO: Remove this source once a pre-release of apify-client with `since` in `get_streamed_log` is on PyPI, and
+# require that version in `dependencies`. It is an archive, so that installing it needs no git.
+apify-client = { url = "https://github.com/apify/apify-client-python/archive/9308782c4cde8d1814d2d821186fbd2a233a3fbd.tar.gz" }
+
 [tool.uv.exclude-newer-package]
 # Allow internal Apify packages to install immediately.
 apify-client = false

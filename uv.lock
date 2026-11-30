@@ -288,7 +288,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "apify-client", extras = ["brotli"], specifier = ">=3.5.0,<4.0.0" },
+    { name = "apify-client", extras = ["brotli"], url = "https://github.com/apify/apify-client-python/archive/9308782c4cde8d1814d2d821186fbd2a233a3fbd.tar.gz" },
     { name = "cachetools", specifier = ">=5.5.0" },
     { name = "crawlee", specifier = ">=1.9.1,!=1.10.1,<2.0.0" },
     { name = "cryptography", specifier = ">=42.0.0" },
@@ -328,8 +328,8 @@ dev = [
 
 [[package]]
 name = "apify-client"
-version = "3.5.1"
-source = { registry = "https://pypi.org/simple" }
+version = "3.5.2"
+source = { url = "https://github.com/apify/apify-client-python/archive/9308782c4cde8d1814d2d821186fbd2a233a3fbd.tar.gz" }
 dependencies = [
     { name = "colorama" },
     { name = "impit" },
@@ -337,15 +337,25 @@ dependencies = [
     { name = "pydantic", extra = ["email"] },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/f7/0c/1c407166b7afacb817c60eb193e6301160de675d61f9a8f598c6f1b02057/apify_client-3.5.1.tar.gz", hash = "sha256:d215789365eddf271d2047dc85bb06540f2cbb80699731010d224e08c2b4e504", size = 193190, upload-time = "2026-11-11T17:42:11.335Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/63/df/ca34d8118f31e0d874f69dceca4ccae6d55520cca676c5b0be779a00aa9b/apify_client-3.5.1-py3-none-any.whl", hash = "sha256:543b8d8afca8aef85a53eb406f51cb0a02e7fe7b8c3a850800c282c6312e587e", size = 201746, upload-time = "2026-11-11T17:42:09.71Z" },
-]
+sdist = { hash = "sha256:57d3b62505779443a1d3b87869bbf8ca6ccda139fe994be8ae38bdbfa97817e4" }
 
 [package.optional-dependencies]
 brotli = [
     { name = "brotli" },
 ]
+
+[package.metadata]
+requires-dist = [
+    { name = "backports-zstd", marker = "python_full_version < '3.14' and extra == 'zstd'", specifier = ">=1.0.0" },
+    { name = "brotli", marker = "extra == 'brotli'", specifier = ">=1.0.9" },
+    { name = "colorama", specifier = ">=0.4.0" },
+    { name = "httpx2", marker = "extra == 'httpx2'", specifier = ">=2.0.0" },
+    { name = "impit", specifier = ">=0.15.1" },
+    { name = "more-itertools", specifier = ">=10.0.0" },
+    { name = "pydantic", extras = ["email"], specifier = ">=2.11.0" },
+    { name = "typing-extensions", specifier = ">=4.6.0" },
+]
+provides-extras = ["brotli", "httpx2", "zstd"]
 
 [[package]]
 name = "async-timeout"
