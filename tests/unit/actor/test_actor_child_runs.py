@@ -2079,7 +2079,7 @@ async def test_wait_for_starts_in_flight_covers_a_start_sent_right_after_another
         return make_run('second-run', 'READY')
 
     async with Actor:
-        registry = ChildRunRegistry(KeyValueStoreChildRunTracker(Actor.open_key_value_store))
+        registry = ChildRunRegistry(KeyValueStoreChildRunTracker())
         await registry.load()
 
         async def start_both() -> None:
@@ -2105,7 +2105,7 @@ async def test_failed_start_does_not_count_as_a_start_in_flight() -> None:
     client = Mock()
 
     async with Actor:
-        registry = ChildRunRegistry(KeyValueStoreChildRunTracker(Actor.open_key_value_store))
+        registry = ChildRunRegistry(KeyValueStoreChildRunTracker())
         await registry.load()
         with pytest.raises(RuntimeError, match='start failed'):
             await registry.find_or_start(
@@ -2123,7 +2123,7 @@ async def test_paused_starts_send_no_request_until_they_are_resumed() -> None:
     start_run = AsyncMock(return_value=make_run('new-run', 'READY'))
 
     async with Actor:
-        registry = ChildRunRegistry(KeyValueStoreChildRunTracker(Actor.open_key_value_store))
+        registry = ChildRunRegistry(KeyValueStoreChildRunTracker())
         await registry.load()
         registry.pause_starts()
         start = asyncio.create_task(
