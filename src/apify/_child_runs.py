@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 logger = getLogger(__name__)
 
 CHILD_RUNS_KEY = 'APIFY_ACTOR_CHILD_RUNS'
-"""Key in the default key-value store under which the child run registry is persisted."""
+"""Default key of the record that holds the child run registry."""
 
 _ABORTED_STATUSES = frozenset({'ABORTING', 'ABORTED'})
 
@@ -119,7 +119,7 @@ class ChildRunTracker(ABC):
 
 
 class _StoredRegistry(BaseModel):
-    """The child run registry as stored in the default key-value store.
+    """The child run registry as stored in a key-value store.
 
     Top-level members this SDK version does not know are kept.
     """
@@ -129,21 +129,48 @@ class _StoredRegistry(BaseModel):
     runs: dict[str, ChildRunRecord] = Field(default_factory=dict)
 
 
+@docs_group('Actor')
 class KeyValueStoreChildRunTracker(ChildRunTracker):
-    """Child run tracker that keeps the registry in the default key-value store of the Actor run."""
+    """Child run tracker that keeps the registry as one record in a key-value store of the Actor run.
 
-    def __init__(self, open_key_value_store: Callable[[], Awaitable[KeyValueStore]]) -> None:
-        self._open_key_value_store = open_key_value_store
+    Without arguments, it is the default tracker: the registry is in the default key-value store under the
+    `APIFY_ACTOR_CHILD_RUNS` key. Pass `key` to use a different record, and `id`, `name` or `alias` to use another
+    key-value store, e.g. `Actor(child_run_tracker=KeyValueStoreChildRunTracker(alias='child-runs'))`. The store is
+    opened with `Actor.open_key_value_store` when the Actor starts. A registry in a named store outlives the Actor run,
+    so a store with a `name` must not be shared by two Actor runs.
+    """
+
+    def __init__(
+        self,
+        *,
+        key: str = CHILD_RUNS_KEY,
+        id: str | None = None,
+        name: str | None = None,
+        alias: str | None = None,
+    ) -> None:
+        """Initialize a new instance.
+
+        Args:
+            key: Key of the record that holds the registry.
+            id: ID of the key-value store. Mutually exclusive with `name` and `alias`.
+            name: Name of the key-value store. Mutually exclusive with `id` and `alias`.
+            alias: Alias of the key-value store, which is unnamed and scoped to the Actor run. Mutually exclusive with
+                `id` and `name`.
+        """
+        self._key = key
+        self._id = id
+        self._name = name
+        self._alias = alias
         self._stored = _StoredRegistry()
 
     async def list_runs(self) -> dict[str, ChildRunRecord]:
         key_value_store = await self._open_key_value_store()
-        stored = await key_value_store.get_value(CHILD_RUNS_KEY)
+        stored = await key_value_store.get_value(self._key)
         try:
             self._stored = _StoredRegistry.model_validate({} if stored is None else stored)
         except ValidationError as exc:
             raise ValueError(
-                f'The child run registry under the "{CHILD_RUNS_KEY}" key in the default key-value store is malformed.'
+                f'The child run registry under the "{self._key}" key in the key-value store is malformed.'
             ) from exc
         return dict(self._stored.runs)
 
@@ -151,8 +178,14 @@ class KeyValueStoreChildRunTracker(ChildRunTracker):
         self._stored.runs[key] = record
         key_value_store = await self._open_key_value_store()
         await key_value_store.set_value(
-            CHILD_RUNS_KEY, self._stored.model_dump(mode='json', by_alias=True, exclude_none=True)
+            self._key, self._stored.model_dump(mode='json', by_alias=True, exclude_none=True)
         )
+
+    async def _open_key_value_store(self) -> KeyValueStore:
+        # The Actor module imports this one.
+        from apify import Actor  # noqa: PLC0415
+
+        return await Actor.open_key_value_store(id=self._id, name=self._name, alias=self._alias)
 
 
 def _canonical_number(value: float) -> str:

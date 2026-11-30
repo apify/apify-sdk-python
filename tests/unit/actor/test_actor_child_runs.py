@@ -1251,7 +1251,7 @@ async def test_child_run_is_aborted_with_the_client_it_was_started_with() -> Non
     child_client.run.return_value.abort = AsyncMock(return_value=make_run('new-run', 'ABORTING'))
 
     async with Actor:
-        registry = ChildRunRegistry(KeyValueStoreChildRunTracker(Actor.open_key_value_store))
+        registry = ChildRunRegistry(KeyValueStoreChildRunTracker())
         await registry.load()
         await registry.find_or_start(
             name_key('scrape-eu'),
@@ -1278,7 +1278,7 @@ async def test_rejected_named_start_keeps_the_client_used_to_abort() -> None:
         kvs = await Actor.open_key_value_store()
         record = stored_record('old-run', 'RUNNING', abort_with_parent=True)
         await kvs.set_value(CHILD_RUNS_KEY, stored_registry({'scrape-eu': record}))
-        registry = ChildRunRegistry(KeyValueStoreChildRunTracker(Actor.open_key_value_store))
+        registry = ChildRunRegistry(KeyValueStoreChildRunTracker())
         await registry.load()
         with pytest.raises(ValueError, match='already used for a different Actor, task, input or run options'):
             await registry.find_or_start(
@@ -1306,7 +1306,7 @@ async def test_aborting_waits_for_a_named_start_in_flight() -> None:
         return make_run('new-run', 'READY')
 
     async with Actor:
-        registry = ChildRunRegistry(KeyValueStoreChildRunTracker(Actor.open_key_value_store))
+        registry = ChildRunRegistry(KeyValueStoreChildRunTracker())
         await registry.load()
         start_task = asyncio.create_task(
             registry.find_or_start(
@@ -1342,7 +1342,7 @@ async def test_named_start_queued_behind_a_start_in_flight_raises_once_aborting(
     queued_start_run = AsyncMock()
 
     async with Actor:
-        registry = ChildRunRegistry(KeyValueStoreChildRunTracker(Actor.open_key_value_store))
+        registry = ChildRunRegistry(KeyValueStoreChildRunTracker())
         await registry.load()
         key = name_key('scrape-eu')
         options: dict[str, Any] = {'checksum': 'checksum', 'client': client, 'abort_with_parent': True}
@@ -1517,7 +1517,7 @@ async def test_aborting_event_before_the_registry_is_loaded_waits_for_it() -> No
         kvs = await Actor.open_key_value_store()
         record = stored_record('old-run', 'RUNNING', abort_with_parent=True)
         await kvs.set_value(CHILD_RUNS_KEY, stored_registry({'scrape-eu': record}))
-        registry = ChildRunRegistry(KeyValueStoreChildRunTracker(Actor.open_key_value_store))
+        registry = ChildRunRegistry(KeyValueStoreChildRunTracker())
         abort_task = asyncio.create_task(registry.abort_runs_with_parent(client))
         await asyncio.sleep(0.05)
         assert not abort_task.done()
@@ -1553,7 +1553,7 @@ async def test_failed_load_releases_an_abort_of_child_runs_that_waits_for_it() -
     async with Actor:
         kvs = await Actor.open_key_value_store()
         await kvs.set_value(CHILD_RUNS_KEY, stored_registry({'scrape-eu': {'runId': 'old-run'}}))
-        registry = ChildRunRegistry(KeyValueStoreChildRunTracker(Actor.open_key_value_store))
+        registry = ChildRunRegistry(KeyValueStoreChildRunTracker())
         abort_task = asyncio.create_task(registry.abort_runs_with_parent(client))
         await asyncio.sleep(0)
         with pytest.raises(ValueError, match=CHILD_RUNS_KEY):
@@ -1568,7 +1568,7 @@ async def test_abort_of_child_runs_stops_waiting_for_a_load_that_never_happens()
     client = Mock()
 
     async with Actor:
-        registry = ChildRunRegistry(KeyValueStoreChildRunTracker(Actor.open_key_value_store))
+        registry = ChildRunRegistry(KeyValueStoreChildRunTracker())
         abort_task = asyncio.create_task(registry.abort_runs_with_parent(client))
         await asyncio.sleep(0)
         registry.stop_waiting_for_load()
@@ -1635,6 +1635,46 @@ async def test_custom_tracker_stores_and_lists_records(apify_client_async_patche
     assert keys == ['run:old-run', 'run:new-run']
     tracker.store_run.assert_awaited_once_with('run:new-run', ChildRunRecord(run_id='new-run', status='READY'))
     assert stored is None
+
+
+@pytest.mark.parametrize(
+    ('tracker_kwargs', 'store_kwargs', 'key'),
+    [
+        pytest.param({'key': 'MY_CHILD_RUNS'}, {}, 'MY_CHILD_RUNS', id='custom key'),
+        pytest.param({'alias': 'child-runs'}, {'alias': 'child-runs'}, CHILD_RUNS_KEY, id='aliased store'),
+        pytest.param({'name': 'child-runs'}, {'name': 'child-runs'}, CHILD_RUNS_KEY, id='named store'),
+    ],
+)
+async def test_key_value_store_tracker_keeps_registry_under_given_key_and_store(
+    apify_client_async_patcher: ApifyClientAsyncPatcher,
+    tracker_kwargs: dict[str, Any],
+    store_kwargs: dict[str, Any],
+    key: str,
+) -> None:
+    """`KeyValueStoreChildRunTracker` stores the registry under its key and store, and a later process lists it."""
+    apify_client_async_patcher.patch('actor', 'start', return_value=make_run('new-run', 'READY'))
+
+    async with Actor(child_run_tracker=KeyValueStoreChildRunTracker(**tracker_kwargs)):
+        await Actor.start('some-actor')
+        stored = await (await Actor.open_key_value_store(**store_kwargs)).get_value(key)
+        default_stored = await (await Actor.open_key_value_store()).get_value(CHILD_RUNS_KEY)
+
+    async with Actor(child_run_tracker=KeyValueStoreChildRunTracker(**tracker_kwargs)):
+        keys = [child_run.key for child_run in Actor.child_runs]
+
+    assert stored == {'runs': {'run:new-run': {'runId': 'new-run', 'status': 'READY', 'abortWithParent': False}}}
+    assert default_stored is None
+    assert keys == ['run:new-run']
+
+
+async def test_key_value_store_tracker_rejects_malformed_registry_naming_its_key() -> None:
+    """A malformed registry under a custom key makes init raise a `ValueError` that names the key."""
+    async with Actor:
+        kvs = await Actor.open_key_value_store()
+        await kvs.set_value('MY_CHILD_RUNS', [])
+
+    with pytest.raises(ValueError, match='MY_CHILD_RUNS'):
+        await Actor(child_run_tracker=KeyValueStoreChildRunTracker(key='MY_CHILD_RUNS')).init()
 
 
 @pytest.mark.parametrize(
