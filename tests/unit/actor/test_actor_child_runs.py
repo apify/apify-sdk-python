@@ -1596,6 +1596,59 @@ async def test_tracking_off_starts_runs_without_recording_them(
 
 
 @pytest.mark.parametrize(
+    'run_name',
+    [
+        pytest.param('', id='empty'),
+        pytest.param('a' * 64, id='too long'),
+        pytest.param('scrape.eu', id='dot'),
+        pytest.param('scrape eu', id='space'),
+        pytest.param('scrape/eu', id='slash'),
+        pytest.param('scrape:eu', id='colon'),
+        pytest.param('scrape-\u00e9u', id='non-ASCII letter'),
+    ],
+)
+@pytest.mark.parametrize(
+    ('method', 'resource'),
+    [
+        pytest.param('start', 'actor', id='start'),
+        pytest.param('call', 'actor', id='call'),
+        pytest.param('start_task', 'task', id='start task'),
+        pytest.param('call_task', 'task', id='call task'),
+    ],
+)
+async def test_invalid_run_name_is_rejected(
+    apify_client_async_patcher: ApifyClientAsyncPatcher, method: str, resource: str, run_name: str
+) -> None:
+    """A `run_name` outside 1 to 63 letters, digits, hyphens or underscores raises a `ValueError` and starts no run."""
+    apify_client_async_patcher.patch(resource, 'start', return_value=make_run('new-run', 'READY'))
+
+    async with Actor:
+        with pytest.raises(ValueError, match='`run_name` must have 1 to 63'):
+            await getattr(Actor, method)('some-id', run_name=run_name)
+
+    assert apify_client_async_patcher.calls[resource]['start'] == []
+
+
+@pytest.mark.parametrize(
+    'run_name',
+    [
+        pytest.param('a', id='one character'),
+        pytest.param('a' * 63, id='63 characters'),
+        pytest.param('Scrape_EU-2', id='letters digits hyphen underscore'),
+    ],
+)
+async def test_valid_run_name_is_accepted(apify_client_async_patcher: ApifyClientAsyncPatcher, run_name: str) -> None:
+    """A `run_name` of 1 to 63 letters, digits, hyphens or underscores starts a run recorded under that name."""
+    apify_client_async_patcher.patch('actor', 'start', return_value=make_run('new-run', 'READY'))
+
+    async with Actor:
+        await Actor.start('some-actor', run_name=run_name)
+        keys = [child_run.key for child_run in Actor.child_runs]
+
+    assert keys == [name_key(run_name)]
+
+
+@pytest.mark.parametrize(
     'kwargs',
     [
         pytest.param({'run_name': 'scrape-eu'}, id='run name'),
