@@ -137,17 +137,21 @@ def scheduler(
 
 
 @pytest.mark.parametrize(
-    'is_asyncio_available',
+    ('is_asyncio_available', 'message'),
     [
-        pytest.param(mock.Mock(return_value=False), id='non-asyncio-reactor'),
-        pytest.param(mock.Mock(side_effect=RuntimeError), id='no-reactor-and-no-loop'),
+        pytest.param(mock.Mock(return_value=False), 'requires the asyncio Twisted reactor', id='non-asyncio-reactor'),
+        pytest.param(
+            mock.Mock(side_effect=RuntimeError),
+            'neither an installed Twisted reactor nor a running asyncio loop',
+            id='no-reactor-and-no-loop',
+        ),
     ],
 )
-def test_init_requires_asyncio(monkeypatch: pytest.MonkeyPatch, is_asyncio_available: mock.Mock) -> None:
-    """The scheduler raises `ValueError` when Scrapy cannot run asyncio code."""
+def test_init_requires_asyncio(monkeypatch: pytest.MonkeyPatch, is_asyncio_available: mock.Mock, message: str) -> None:
+    """The scheduler raises `ValueError` naming the missing piece when Scrapy cannot run asyncio code."""
     monkeypatch.setattr('apify.scrapy.scheduler.is_asyncio_available', is_asyncio_available)
 
-    with pytest.raises(ValueError, match='requires the asyncio Twisted reactor'):
+    with pytest.raises(ValueError, match=message):
         ApifyScheduler()
 
 

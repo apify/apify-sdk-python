@@ -55,7 +55,7 @@ class ApifyScheduler(BaseScheduler):
     then, as when the run is being aborted, it marks the ones Scrapy finishes as handled, so the next run does not
     repeat them.
 
-    This scheduler requires the asyncio Twisted reactor to be installed.
+    This scheduler requires asyncio support in Scrapy: the asyncio Twisted reactor or a running asyncio loop.
     """
 
     def __init__(
@@ -65,9 +65,11 @@ class ApifyScheduler(BaseScheduler):
     ) -> None:
         try:
             asyncio_available = is_asyncio_available()
-        except RuntimeError:
-            # Raised when there is neither an installed reactor nor a running asyncio loop.
-            asyncio_available = False
+        except RuntimeError as exc:
+            raise ValueError(
+                f'{ApifyScheduler.__qualname__} found neither an installed Twisted reactor nor a running asyncio '
+                'loop. Let a running Scrapy crawler create it.',
+            ) from exc
 
         if not asyncio_available:
             raise ValueError(
