@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 from scrapy import Spider
 from scrapy import __version__ as scrapy_version
 from scrapy.core.scheduler import BaseScheduler
-from scrapy.utils.reactor import is_asyncio_reactor_installed
+from scrapy.utils.asyncio import is_asyncio_available
 
 from ._async_thread import AsyncThread
 from ._warnings import warn_about_uninitialized_actor
@@ -63,7 +63,13 @@ class ApifyScheduler(BaseScheduler):
         async_thread_timeout: timedelta = timedelta(seconds=60),
         crawler: Crawler | None = None,
     ) -> None:
-        if not is_asyncio_reactor_installed():
+        try:
+            asyncio_available = is_asyncio_available()
+        except RuntimeError:
+            # Raised when there is neither an installed reactor nor a running asyncio loop.
+            asyncio_available = False
+
+        if not asyncio_available:
             raise ValueError(
                 f'{ApifyScheduler.__qualname__} requires the asyncio Twisted reactor. '
                 'Make sure you have it configured in the TWISTED_REACTOR setting. See the asyncio '
