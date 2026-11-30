@@ -175,9 +175,10 @@ class _ActorType:
             cleanup_timeout: Maximum time to wait for cleanup tasks to finish.
             child_run_tracker: Storage of the child run registry, which records every run started by `Actor.start`,
                 `Actor.call`, `Actor.start_task` and `Actor.call_task`. `default` keeps it in the default key-value
-                store, and a custom `ChildRunTracker` can keep it elsewhere. `None` turns child run tracking off, with
-                `Actor.child_runs`, `run_name` and `abort_with_parent`. Child run tracking is experimental, so its
-                behavior and interface may change in future versions.
+                store, `KeyValueStoreChildRunTracker` with a `key`, `id`, `name` or `alias` keeps it under another key
+                or in another key-value store, and a custom `ChildRunTracker` can keep it elsewhere. `None` turns child
+                run tracking off, with `Actor.child_runs`, `run_name` and `abort_with_parent`. Child run tracking is
+                experimental, so its behavior and interface may change in future versions.
             disable_excessive_child_run_warning: Whether to mute the warning logged once the child run registry holds
                 many records.
         """
@@ -200,7 +201,7 @@ class _ActorType:
         self._use_state_stores: set[str | None] = set()
 
         if child_run_tracker == 'default':
-            child_run_tracker = KeyValueStoreChildRunTracker(self.open_key_value_store)
+            child_run_tracker = KeyValueStoreChildRunTracker()
         elif child_run_tracker is not None:
             _warn_child_runs_experimental()
         self._child_run_registry = ChildRunRegistry(
