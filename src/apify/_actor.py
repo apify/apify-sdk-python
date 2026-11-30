@@ -1221,9 +1221,9 @@ class _ActorType:
                 is in, and a new run is started only when nothing is recorded under the name, or the recorded run no
                 longer exists. Using `run_name` for a different Actor, task, input, `build`, `force_permission_level`
                 or `webhooks` raises a `ValueError`. An input that is not sent as JSON is not checked, and a warning is
-                logged. The name has 1 to 63 letters, digits, hyphens or underscores, otherwise it raises
-                a `ValueError`. It also raises a `ValueError` with child run tracking off. Named child runs are
-                experimental, so their behavior and interface may change in future versions.
+                logged. The name must have 1 to 63 letters, digits, hyphens or underscores, or it raises a `ValueError`.
+                It also raises a `ValueError` with child run tracking off. Named child runs are experimental, so their
+                behavior and interface may change in future versions.
             abort_with_parent: If true, the child run is gracefully aborted when this Actor run receives the
                 `ABORTING` event, or exits with a non-zero exit code (`Actor.fail()`, `Actor.exit()` with a non-zero
                 code, or an exception that leaves `async with Actor`), also after a migration, reboot or resurrection.
@@ -1434,9 +1434,9 @@ class _ActorType:
                 is in, and a new run is started only when nothing is recorded under the name, or the recorded run no
                 longer exists. Using `run_name` for a different Actor, task, input, `build`, `force_permission_level`
                 or `webhooks` raises a `ValueError`. An input that is not sent as JSON is not checked, and a warning is
-                logged. The name has 1 to 63 letters, digits, hyphens or underscores, otherwise it raises
-                a `ValueError`. It also raises a `ValueError` with child run tracking off. Named child runs are
-                experimental, so their behavior and interface may change in future versions.
+                logged. The name must have 1 to 63 letters, digits, hyphens or underscores, or it raises a `ValueError`.
+                It also raises a `ValueError` with child run tracking off. Named child runs are experimental, so their
+                behavior and interface may change in future versions.
             abort_with_parent: If true, the child run is gracefully aborted when this Actor run receives the
                 `ABORTING` event, or exits with a non-zero exit code (`Actor.fail()`, `Actor.exit()` with a non-zero
                 code, or an exception that leaves `async with Actor`), also after a migration, reboot or resurrection.
@@ -1695,9 +1695,9 @@ class _ActorType:
                 is in, and a new run is started only when nothing is recorded under the name, or the recorded run no
                 longer exists. Using `run_name` for a different Actor, task, input, `build`, `force_permission_level`
                 or `webhooks` raises a `ValueError`. An input that is not sent as JSON is not checked, and a warning is
-                logged. The name has 1 to 63 letters, digits, hyphens or underscores, otherwise it raises
-                a `ValueError`. It also raises a `ValueError` with child run tracking off. Named child runs are
-                experimental, so their behavior and interface may change in future versions.
+                logged. The name must have 1 to 63 letters, digits, hyphens or underscores, or it raises a `ValueError`.
+                It also raises a `ValueError` with child run tracking off. Named child runs are experimental, so their
+                behavior and interface may change in future versions.
             abort_with_parent: If true, the child run is gracefully aborted when this Actor run receives the
                 `ABORTING` event, or exits with a non-zero exit code (`Actor.fail()`, `Actor.exit()` with a non-zero
                 code, or an exception that leaves `async with Actor`), also after a migration, reboot or resurrection.
@@ -1809,9 +1809,9 @@ class _ActorType:
                 is in, and a new run is started only when nothing is recorded under the name, or the recorded run no
                 longer exists. Using `run_name` for a different Actor, task, input, `build`, `force_permission_level`
                 or `webhooks` raises a `ValueError`. An input that is not sent as JSON is not checked, and a warning is
-                logged. The name has 1 to 63 letters, digits, hyphens or underscores, otherwise it raises
-                a `ValueError`. It also raises a `ValueError` with child run tracking off. Named child runs are
-                experimental, so their behavior and interface may change in future versions.
+                logged. The name must have 1 to 63 letters, digits, hyphens or underscores, or it raises a `ValueError`.
+                It also raises a `ValueError` with child run tracking off. Named child runs are experimental, so their
+                behavior and interface may change in future versions.
             abort_with_parent: If true, the child run is gracefully aborted when this Actor run receives the
                 `ABORTING` event, or exits with a non-zero exit code (`Actor.fail()`, `Actor.exit()` with a non-zero
                 code, or an exception that leaves `async with Actor`), also after a migration, reboot or resurrection.
