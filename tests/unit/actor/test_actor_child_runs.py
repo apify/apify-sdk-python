@@ -536,9 +536,13 @@ async def test_concurrent_named_calls_redirect_the_run_log_once(
 ) -> None:
     """Concurrent calls under one name share one run, and only one of them redirects its log."""
     get_streamed_log = Mock(return_value=MagicMock())
+    all_calls_waiting = asyncio.Event()
 
     async def wait_for_finish(*_args: Any, **_kwargs: Any) -> Run:
-        await asyncio.sleep(0.05)
+        # The run finishes only once every call waits for it, so the redirect of the first call is still active.
+        if len(apify_client_async_patcher.calls['run']['wait_for_finish']) == 3:
+            all_calls_waiting.set()
+        await all_calls_waiting.wait()
         return make_run('new-run', 'SUCCEEDED')
 
     apify_client_async_patcher.patch(resource, 'start', return_value=make_run('new-run', 'READY'))
