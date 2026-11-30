@@ -326,6 +326,9 @@ jobs:
 
   doc_check:
     name: Doc check / Docs check
+    environment:
+      name: ${{ github.event_name == 'pull_request' && 'docs-pr' || 'docs' }}
+      deployment: false
     runs-on: ubuntu-latest
     steps:
       - uses: apify/actions/python-docs-check@v1.9.0
