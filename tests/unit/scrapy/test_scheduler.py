@@ -94,7 +94,7 @@ def stub_scheduler_dependencies(monkeypatch: pytest.MonkeyPatch) -> mock.Mock:
     Returns the Actor double, for the tests that care about what the scheduler registers with it.
     """
     actor = mock.Mock()
-    monkeypatch.setattr('apify.scrapy.scheduler.is_asyncio_reactor_installed', lambda: True)
+    monkeypatch.setattr('apify.scrapy.scheduler.is_asyncio_available', lambda: True)
     monkeypatch.setattr('apify.scrapy.scheduler.AsyncThread', mock.Mock(side_effect=fake_async_thread))
     monkeypatch.setattr('apify.scrapy.scheduler.Actor', actor)
 
@@ -134,6 +134,25 @@ def scheduler(
     scheduler._rq = rq
 
     return scheduler
+
+
+@pytest.mark.parametrize(
+    ('is_asyncio_available', 'message'),
+    [
+        pytest.param(mock.Mock(return_value=False), 'requires the asyncio Twisted reactor', id='non-asyncio-reactor'),
+        pytest.param(
+            mock.Mock(side_effect=RuntimeError),
+            'neither an installed Twisted reactor nor a running asyncio loop',
+            id='no-reactor-and-no-loop',
+        ),
+    ],
+)
+def test_init_requires_asyncio(monkeypatch: pytest.MonkeyPatch, is_asyncio_available: mock.Mock, message: str) -> None:
+    """The scheduler raises `ValueError` naming the missing piece when Scrapy cannot run asyncio code."""
+    monkeypatch.setattr('apify.scrapy.scheduler.is_asyncio_available', is_asyncio_available)
+
+    with pytest.raises(ValueError, match=message):
+        ApifyScheduler()
 
 
 def test_has_pending_requests_reflects_queue_state(scheduler: ApifyScheduler, rq: mock.AsyncMock) -> None:
