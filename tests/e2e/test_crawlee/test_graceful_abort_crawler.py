@@ -53,10 +53,18 @@ async def test_graceful_abort_crawler(make_actor: MakeActorFunction, apify_clien
 
     items = await poll_until_condition(
         run_client.dataset().list_items,
-        lambda page: len(page.items) >= len(handled_urls),
+        lambda page: set(handled_urls) <= {item['url'] for item in page.items},
         timeout=30,
     )
-    assert Counter(item['url'] for item in items.items) == Counter(handled_urls)
+    item_counts = Counter(item['url'] for item in items.items)
+    handled_item_counts = {url: item_counts[url] for url in handled_urls}
+    assert all(count == 1 for count in handled_item_counts.values()), f'Wrong item counts: {handled_item_counts}'
+
+    # The platform kills the run some time after the graceful abort. Crawlee pushes the item of a request before it
+    # marks the request as handled, so the kill can leave one item for the request in flight, which stays pending.
+    unhandled_item_counts = {url: count for url, count in item_counts.items() if url not in handled_urls}
+    assert sum(unhandled_item_counts.values()) <= 1, f'More than one unhandled item: {unhandled_item_counts}'
+    assert set(unhandled_item_counts) <= set(pending_urls), f'Items of unknown requests: {unhandled_item_counts}'
 
     # The platform sends `persistState` with the abort, and the crawler persists its statistics in the default KVS.
     kvs_client = run_client.key_value_store()
