@@ -13,7 +13,7 @@ from crawlee.events import (
 )
 
 from apify._actor import Actor
-from apify._child_runs import ChildRun, ChildRunRecord, ChildRunTracker
+from apify._child_runs import ChildRun, ChildRunRecord, ChildRunTracker, KeyValueStoreChildRunTracker
 from apify._configuration import Configuration
 from apify._consts import ActorEnvVars, ApifyEnvVars
 from apify._proxy_configuration import ProxyConfiguration, ProxyInfo
@@ -38,6 +38,7 @@ __all__ = [
     'EventMigratingData',
     'EventPersistStateData',
     'EventSystemInfoData',
+    'KeyValueStoreChildRunTracker',
     'ProxyConfiguration',
     'ProxyInfo',
     'Request',
