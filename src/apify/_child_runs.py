@@ -3,7 +3,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from datetime import datetime
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
 from logging import getLogger
 from typing import TYPE_CHECKING, Any
 from weakref import WeakValueDictionary
@@ -14,11 +15,12 @@ from pydantic.alias_generators import to_camel
 from apify_client.errors import NotFoundError
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import AsyncGenerator, Awaitable, Callable
 
     from apify_client import ApifyClientAsync
     from apify_client._models import Run
     from apify_client._resource_clients import RunClientAsync
+    from apify_client._streamed_log import StreamedLogAsync
 
     from apify.storages import KeyValueStore
 
@@ -38,6 +40,9 @@ _NOT_FOUND_GRACE_SECS = 3
 """How long a recorded run that the API reports as missing is looked up again before it counts as gone."""
 
 _NOT_FOUND_RETRY_INTERVAL_SECS = 0.25
+
+_LOG_TIMESTAMP_PRECISION = timedelta(milliseconds=1)
+"""Precision of the log line timestamps, so the first moment after a line is this much later."""
 
 
 class ChildRunSnapshot(BaseModel):
@@ -66,6 +71,9 @@ class ChildRunRecord(ChildRunSnapshot):
 
     abort_with_parent: bool = False
     """Whether the current run is aborted when this Actor run is gracefully aborted."""
+
+    log_redirected_at: datetime | None = None
+    """Timestamp of the last line of the current run's log that this Actor run redirected, if it redirected any."""
 
 
 def checksum_request(*, actor_id: str | None, task_id: str | None, run_input: Any) -> str:
@@ -115,6 +123,8 @@ class ChildRunRegistry:
         """Client the run under each name was last started or looked up with. Lost on a migration."""
         self._parent_aborting = False
         """Whether this Actor run is being gracefully aborted, after which no run marked `abort_with_parent` starts."""
+        self._log_redirects: dict[str, tuple[str, StreamedLogAsync]] = {}
+        """Name and log redirect of each run whose log is being redirected, by run ID."""
 
     async def find_or_start(
         self,
@@ -242,6 +252,48 @@ class ChildRunRegistry:
             return
         await self._save(name, record.model_copy(update={'status': run.status}))
 
+    async def get_log_redirect_start(self, name: str, run_id: str) -> datetime | None:
+        """Return the time to redirect the log of a run from, so that the redirect continues after the recorded one.
+
+        Args:
+            name: Name of the child run.
+            run_id: ID of the run whose log is about to be redirected.
+
+        Returns:
+            The first moment after the last redirected line, or `None` for the whole log, when no line was redirected
+            yet or the run is not the current one under `name`.
+        """
+        record = (await self._load()).get(name)
+        if record is None or record.run_id != run_id or record.log_redirected_at is None:
+            return None
+        return record.log_redirected_at + _LOG_TIMESTAMP_PRECISION
+
+    @asynccontextmanager
+    async def track_log_redirect(self, name: str, run_id: str, streamed_log: StreamedLogAsync) -> AsyncGenerator[None]:
+        """Record how far the redirect of a run's log gets while the context is active, and once more when it exits.
+
+        The timestamp of the last redirected line is recorded on each `persist_log_redirects` call. Lines redirected
+        after the last record are redirected again by a redirect that continues from it.
+
+        Args:
+            name: Name of the child run.
+            run_id: ID of the run whose log is redirected. Nothing is recorded unless it is the current run under
+                `name`.
+            streamed_log: The log redirect. Its last lines are recorded only if it is stopped before the context
+                exits.
+        """
+        log_redirect = (name, streamed_log)
+        self._log_redirects[run_id] = log_redirect
+        try:
+            yield
+        finally:
+            del self._log_redirects[run_id]
+            await self._save_log_redirects({run_id: log_redirect})
+
+    async def persist_log_redirects(self) -> None:
+        """Record how far each log redirect in progress got, in a single write to the key-value store."""
+        await self._save_log_redirects(dict(self._log_redirects))
+
     async def abort_runs_with_parent(self, client: ApifyClientAsync) -> None:
         """Gracefully abort every recorded run marked `abort_with_parent`, and refuse to start any more of them.
 
@@ -319,3 +371,22 @@ class ChildRunRegistry:
             await key_value_store.set_value(
                 CHILD_RUNS_KEY, _records_adapter.dump_python(records, by_alias=True, mode='json')
             )
+
+    async def _save_log_redirects(self, log_redirects: dict[str, tuple[str, StreamedLogAsync]]) -> None:
+        records = await self._load()
+        key_value_store = await self._open_key_value_store()
+        async with self._lock:
+            is_changed = False
+            for run_id, (name, streamed_log) in log_redirects.items():
+                record = records.get(name)
+                redirected_at = streamed_log.last_redirected_at
+                if record is None or record.run_id != run_id:
+                    continue
+                if redirected_at is None or redirected_at == record.log_redirected_at:
+                    continue
+                records[name] = record.model_copy(update={'log_redirected_at': redirected_at})
+                is_changed = True
+            if is_changed:
+                await key_value_store.set_value(
+                    CHILD_RUNS_KEY, _records_adapter.dump_python(records, by_alias=True, mode='json')
+                )

@@ -1,4 +1,5 @@
 import asyncio
+from datetime import UTC, datetime
 
 from apify import Actor
 
@@ -6,10 +7,9 @@ from apify import Actor
 async def main() -> None:
     async with Actor:
         # Lifecycle of redirected logs is handled by the context manager.
-        async with await Actor.apify_client.run('some_actor_id').get_streamed_log(
-            # Redirect all logs from the start of that run, even the logs from past.
-            from_start=True
-        ):
+        # By default, all logs from the start of that run are redirected,
+        # even the logs from past.
+        async with await Actor.apify_client.run('some_actor_id').get_streamed_log():
             await asyncio.sleep(5)
             # Logging will stop out of context
 
@@ -17,7 +17,7 @@ async def main() -> None:
         streamed_log = await Actor.apify_client.run('some_id').get_streamed_log(
             # Do not redirect historical logs from this actor run.
             # Redirect only new logs from now on.
-            from_start=False
+            since=datetime.now(tz=UTC)
         )
         streamed_log.start()
         await asyncio.sleep(5)

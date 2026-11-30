@@ -164,7 +164,7 @@ async def test_call_actor_task_streams_run_log_by_default(
     async with Actor:
         await Actor.call_task('some-task-id')
 
-    assert run_waiting.get_streamed_log.call_args.kwargs == {'to_logger': None, 'from_start': True}
+    assert run_waiting.get_streamed_log.call_args.kwargs == {'to_logger': None, 'since': None}
     assert run_waiting.get_status_message_watcher.call_args.kwargs == {'to_logger': None}
     run_waiting.get_streamed_log.return_value.__aenter__.assert_awaited_once()
     run_waiting.get_status_message_watcher.return_value.__aenter__.assert_awaited_once()

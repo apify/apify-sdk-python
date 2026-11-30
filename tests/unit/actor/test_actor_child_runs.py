@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import warnings
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, Mock
 
@@ -11,7 +11,7 @@ import pytest
 from apify_client._models import Run
 from apify_client.errors import NotFoundError
 from crawlee import service_locator
-from crawlee.events import Event, EventAbortingData
+from crawlee.events import Event, EventAbortingData, EventPersistStateData
 
 from apify import Actor, Configuration, _child_runs
 from apify._actor import _ActorType
@@ -50,6 +50,8 @@ def make_run(run_id: str, status: str) -> Run:
 
 STARTED_AT = '2024-08-08T12:12:44Z'
 
+LOG_REDIRECTED_AT = '2024-08-08T12:13:00.123000Z'
+
 
 def stored_record(
     run_id: str,
@@ -60,6 +62,7 @@ def stored_record(
     run_input: Any = None,
     history: list[dict[str, str]] | None = None,
     abort_with_parent: bool = False,
+    log_redirected_at: str | None = None,
 ) -> dict[str, Any]:
     """Build a registry record as it is stored in the default KVS."""
     return {
@@ -69,7 +72,13 @@ def stored_record(
         'checksum': checksum_request(actor_id=actor_id, task_id=task_id, run_input=run_input),
         'history': history or [],
         'abortWithParent': abort_with_parent,
+        'logRedirectedAt': log_redirected_at,
     }
+
+
+def make_streamed_log(last_redirected_at: str | None = None) -> MagicMock:
+    """Build a stand-in for the log redirect of a run that got as far as the line logged at `last_redirected_at`."""
+    return MagicMock(last_redirected_at=datetime.fromisoformat(last_redirected_at) if last_redirected_at else None)
 
 
 @pytest.fixture
@@ -87,10 +96,18 @@ async def record_child_run(
     actor_id: str | None = 'some-actor',
     task_id: str | None = None,
     run_input: Any = None,
+    log_redirected_at: str | None = None,
 ) -> None:
     """Seed the registry the way an earlier attempt of this Actor run would have left it, and reload it like init."""
     kvs = await Actor.open_key_value_store()
-    record = stored_record(run_id, 'RUNNING', actor_id=actor_id, task_id=task_id, run_input=run_input)
+    record = stored_record(
+        run_id,
+        'RUNNING',
+        actor_id=actor_id,
+        task_id=task_id,
+        run_input=run_input,
+        log_redirected_at=log_redirected_at,
+    )
     await kvs.set_value(CHILD_RUNS_KEY, {name: record})
     await Actor._child_run_registry.load()
 
@@ -306,8 +323,8 @@ async def test_concurrent_first_named_starts_share_one_registry(
 
 
 async def test_named_call_waits_for_reattached_run(apify_client_async_patcher: ApifyClientAsyncPatcher) -> None:
-    """A named call waits for the reattached run and streams only its new log lines."""
-    streamed_log = MagicMock()
+    """A named call waits for the reattached run and streams its whole log when no line of it was redirected yet."""
+    streamed_log = make_streamed_log()
     get_streamed_log = Mock(return_value=streamed_log)
     apify_client_async_patcher.patch('run', 'get', return_value=make_run('old-run', 'RUNNING'))
     apify_client_async_patcher.patch('run', 'wait_for_finish', return_value=make_run('old-run', 'SUCCEEDED'))
@@ -319,13 +336,13 @@ async def test_named_call_waits_for_reattached_run(apify_client_async_patcher: A
         run = await Actor.call('some-actor', run_name='scrape-eu')
 
     assert run.status == 'SUCCEEDED'
-    assert get_streamed_log.call_args.kwargs['from_start'] is False
+    assert get_streamed_log.call_args.kwargs['since'] is None
     streamed_log.__aenter__.assert_awaited_once()
 
 
 async def test_named_call_streams_new_run_log_from_start(apify_client_async_patcher: ApifyClientAsyncPatcher) -> None:
     """A named call that starts a new run streams its log from the start."""
-    get_streamed_log = Mock(return_value=MagicMock())
+    get_streamed_log = Mock(return_value=make_streamed_log())
     apify_client_async_patcher.patch('actor', 'start', return_value=make_run('new-run', 'READY'))
     apify_client_async_patcher.patch('run', 'wait_for_finish', return_value=make_run('new-run', 'SUCCEEDED'))
     apify_client_async_patcher.patch('run', 'get_status_message_watcher', return_value=MagicMock())
@@ -336,7 +353,7 @@ async def test_named_call_streams_new_run_log_from_start(apify_client_async_patc
 
     assert run.id == 'new-run'
     assert run.status == 'SUCCEEDED'
-    assert get_streamed_log.call_args.kwargs['from_start'] is True
+    assert get_streamed_log.call_args.kwargs['since'] is None
     assert apify_client_async_patcher.calls['actor']['call'] == []
 
 
@@ -356,8 +373,8 @@ async def test_named_call_returns_succeeded_run_without_waiting(
 
 
 async def test_named_call_waits_for_resurrected_run(apify_client_async_patcher: ApifyClientAsyncPatcher) -> None:
-    """A named call resurrects an aborted run with its own timeout and streams only the new log lines."""
-    get_streamed_log = Mock(return_value=MagicMock())
+    """A named call resurrects an aborted run with its own timeout and continues streaming its log."""
+    get_streamed_log = Mock(return_value=make_streamed_log())
     apify_client_async_patcher.patch('run', 'get', return_value=make_run('old-run', 'ABORTED'))
     apify_client_async_patcher.patch('run', 'resurrect', return_value=make_run('old-run', 'RUNNING'))
     apify_client_async_patcher.patch('run', 'wait_for_finish', return_value=make_run('old-run', 'SUCCEEDED'))
@@ -365,7 +382,7 @@ async def test_named_call_waits_for_resurrected_run(apify_client_async_patcher: 
     apify_client_async_patcher.patch('run', 'get_streamed_log', replacement_method=get_streamed_log)
 
     async with Actor:
-        await record_child_run('scrape-eu', 'old-run')
+        await record_child_run('scrape-eu', 'old-run', log_redirected_at=LOG_REDIRECTED_AT)
         run = await Actor.call('some-actor', run_name='scrape-eu', timeout=timedelta(minutes=5))
 
     assert run.id == 'old-run'
@@ -373,12 +390,13 @@ async def test_named_call_waits_for_resurrected_run(apify_client_async_patcher: 
     assert apify_client_async_patcher.calls['actor']['start'] == []
     [(_, kwargs)] = apify_client_async_patcher.calls['run']['resurrect']
     assert kwargs['run_timeout'] == timedelta(minutes=5)
-    assert get_streamed_log.call_args.kwargs['from_start'] is False
+    expected_since = datetime.fromisoformat(LOG_REDIRECTED_AT) + timedelta(milliseconds=1)
+    assert get_streamed_log.call_args.kwargs['since'] == expected_since
 
 
 async def test_named_call_without_logger_only_waits(apify_client_async_patcher: ApifyClientAsyncPatcher) -> None:
     """A named call with `logger=None` waits for the run without redirecting its log or status messages."""
-    get_streamed_log = Mock(return_value=MagicMock())
+    get_streamed_log = Mock(return_value=make_streamed_log())
     get_status_message_watcher = Mock(return_value=MagicMock())
     apify_client_async_patcher.patch('actor', 'start', return_value=make_run('new-run', 'READY'))
     apify_client_async_patcher.patch('run', 'wait_for_finish', return_value=make_run('new-run', 'SUCCEEDED'))
@@ -438,17 +456,27 @@ async def test_named_call_task_waits_for_reattached_run(apify_client_async_patch
 
 
 @pytest.mark.parametrize(
-    ('is_recorded', 'from_start'),
+    ('is_recorded', 'log_redirected_at', 'expected_since'),
     [
-        pytest.param(False, True, id='new run'),
-        pytest.param(True, False, id='reattached run'),
+        pytest.param(False, None, None, id='new run'),
+        pytest.param(True, None, None, id='reattached run without a redirected line'),
+        pytest.param(
+            True,
+            LOG_REDIRECTED_AT,
+            datetime.fromisoformat(LOG_REDIRECTED_AT) + timedelta(milliseconds=1),
+            id='reattached run with a redirected line',
+        ),
     ],
 )
 async def test_named_call_task_streams_run_log(
-    apify_client_async_patcher: ApifyClientAsyncPatcher, *, is_recorded: bool, from_start: bool
+    apify_client_async_patcher: ApifyClientAsyncPatcher,
+    *,
+    is_recorded: bool,
+    log_redirected_at: str | None,
+    expected_since: datetime | None,
 ) -> None:
-    """A named task call streams the log of a new run from the start, and only the new lines of a reattached run."""
-    streamed_log = MagicMock()
+    """A named task call streams the log of a run from right after its last redirected line, or else as a whole."""
+    streamed_log = make_streamed_log()
     get_streamed_log = Mock(return_value=streamed_log)
     apify_client_async_patcher.patch('task', 'start', return_value=make_run('some-run', 'READY'))
     apify_client_async_patcher.patch('run', 'get', return_value=make_run('some-run', 'RUNNING'))
@@ -458,11 +486,13 @@ async def test_named_call_task_streams_run_log(
 
     async with Actor:
         if is_recorded:
-            await record_child_run('scrape-eu', 'some-run', actor_id=None, task_id='some-task')
+            await record_child_run(
+                'scrape-eu', 'some-run', actor_id=None, task_id='some-task', log_redirected_at=log_redirected_at
+            )
         run = await Actor.call_task('some-task', run_name='scrape-eu')
 
     assert run.status == 'SUCCEEDED'
-    assert get_streamed_log.call_args.kwargs['from_start'] is from_start
+    assert get_streamed_log.call_args.kwargs['since'] == expected_since
     streamed_log.__aenter__.assert_awaited_once()
 
 
@@ -477,7 +507,7 @@ async def test_concurrent_named_calls_redirect_the_run_log_once(
     apify_client_async_patcher: ApifyClientAsyncPatcher, method: str, resource: str
 ) -> None:
     """Concurrent calls under one name share one run, and only one of them redirects its log."""
-    get_streamed_log = Mock(return_value=MagicMock())
+    get_streamed_log = Mock(return_value=make_streamed_log())
 
     async def wait_for_finish(*_args: Any, **_kwargs: Any) -> Run:
         await asyncio.sleep(0.05)
@@ -496,6 +526,156 @@ async def test_concurrent_named_calls_redirect_the_run_log_once(
     assert {run.status for run in runs} == {'SUCCEEDED'}
     assert len(apify_client_async_patcher.calls[resource]['start']) == 1
     assert get_streamed_log.call_count == 1
+
+
+async def test_named_call_records_last_redirected_log_line(apify_client_async_patcher: ApifyClientAsyncPatcher) -> None:
+    """A named call stores the timestamp of the last log line it redirected once the redirect ends."""
+    streamed_log = make_streamed_log(LOG_REDIRECTED_AT)
+    apify_client_async_patcher.patch('actor', 'start', return_value=make_run('new-run', 'READY'))
+    apify_client_async_patcher.patch('run', 'wait_for_finish', return_value=make_run('new-run', 'SUCCEEDED'))
+    apify_client_async_patcher.patch('run', 'get_status_message_watcher', return_value=MagicMock())
+    apify_client_async_patcher.patch('run', 'get_streamed_log', return_value=streamed_log)
+
+    async with Actor:
+        await Actor.call('some-actor', run_name='scrape-eu')
+        kvs = await Actor.open_key_value_store()
+        stored = await kvs.get_value(CHILD_RUNS_KEY)
+
+    assert stored == {'scrape-eu': stored_record('new-run', 'SUCCEEDED', log_redirected_at=LOG_REDIRECTED_AT)}
+
+
+async def test_named_call_keeps_recorded_log_line_when_it_redirects_none(
+    apify_client_async_patcher: ApifyClientAsyncPatcher,
+) -> None:
+    """A named call that redirects no log line keeps the timestamp recorded by an earlier redirect."""
+    apify_client_async_patcher.patch('run', 'get', return_value=make_run('old-run', 'RUNNING'))
+    apify_client_async_patcher.patch('run', 'wait_for_finish', return_value=make_run('old-run', 'SUCCEEDED'))
+    apify_client_async_patcher.patch('run', 'get_status_message_watcher', return_value=MagicMock())
+    apify_client_async_patcher.patch('run', 'get_streamed_log', return_value=make_streamed_log())
+
+    async with Actor:
+        await record_child_run('scrape-eu', 'old-run', log_redirected_at=LOG_REDIRECTED_AT)
+        await Actor.call('some-actor', run_name='scrape-eu')
+        kvs = await Actor.open_key_value_store()
+        stored = await kvs.get_value(CHILD_RUNS_KEY)
+
+    assert stored == {'scrape-eu': stored_record('old-run', 'SUCCEEDED', log_redirected_at=LOG_REDIRECTED_AT)}
+
+
+async def test_persist_state_event_records_log_redirect_in_progress(
+    apify_client_async_patcher: ApifyClientAsyncPatcher,
+) -> None:
+    """On `PERSIST_STATE`, the last log line redirected so far is stored while the named call still waits."""
+    streamed_log = make_streamed_log()
+    is_waiting = asyncio.Event()
+    can_finish = asyncio.Event()
+
+    async def wait_for_finish(*_args: Any, **_kwargs: Any) -> Run:
+        is_waiting.set()
+        await can_finish.wait()
+        return make_run('new-run', 'SUCCEEDED')
+
+    apify_client_async_patcher.patch('actor', 'start', return_value=make_run('new-run', 'READY'))
+    apify_client_async_patcher.patch('run', 'wait_for_finish', replacement_method=wait_for_finish)
+    apify_client_async_patcher.patch('run', 'get_status_message_watcher', return_value=MagicMock())
+    apify_client_async_patcher.patch('run', 'get_streamed_log', return_value=streamed_log)
+
+    async with Actor:
+        call = asyncio.create_task(Actor.call('some-actor', run_name='scrape-eu'))
+        await is_waiting.wait()
+        streamed_log.last_redirected_at = datetime.fromisoformat(LOG_REDIRECTED_AT)
+        Actor.event_manager.emit(event=Event.PERSIST_STATE, event_data=EventPersistStateData(is_migrating=True))
+        await Actor.event_manager.wait_for_all_listeners_to_complete()
+        kvs = await Actor.open_key_value_store()
+        stored = await kvs.get_value(CHILD_RUNS_KEY)
+        can_finish.set()
+        await call
+
+    assert stored == {'scrape-eu': stored_record('new-run', 'READY', log_redirected_at=LOG_REDIRECTED_AT)}
+
+
+async def test_cancelled_named_call_records_last_redirected_log_line(
+    apify_client_async_patcher: ApifyClientAsyncPatcher,
+) -> None:
+    """A named call cancelled while it waits still stores the timestamp of the last log line it redirected."""
+    is_waiting = asyncio.Event()
+
+    async def wait_for_finish(*_args: Any, **_kwargs: Any) -> Run:
+        is_waiting.set()
+        return await asyncio.Future()
+
+    apify_client_async_patcher.patch('actor', 'start', return_value=make_run('new-run', 'READY'))
+    apify_client_async_patcher.patch('run', 'wait_for_finish', replacement_method=wait_for_finish)
+    apify_client_async_patcher.patch('run', 'get_status_message_watcher', return_value=MagicMock())
+    apify_client_async_patcher.patch('run', 'get_streamed_log', return_value=make_streamed_log(LOG_REDIRECTED_AT))
+
+    async with Actor:
+        call = asyncio.create_task(Actor.call('some-actor', run_name='scrape-eu'))
+        await is_waiting.wait()
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+        kvs = await Actor.open_key_value_store()
+        stored = await kvs.get_value(CHILD_RUNS_KEY)
+
+    assert stored == {'scrape-eu': stored_record('new-run', 'READY', log_redirected_at=LOG_REDIRECTED_AT)}
+
+
+async def test_log_redirect_of_a_replaced_run_is_not_recorded() -> None:
+    """The log redirect of a run that is no longer the current one under its name leaves the record as it is."""
+    async with Actor:
+        await record_child_run('scrape-eu', 'new-run')
+        registry = Actor._child_run_registry
+        async with registry.track_log_redirect('scrape-eu', 'old-run', make_streamed_log(LOG_REDIRECTED_AT)):
+            await registry.persist_log_redirects()
+        kvs = await Actor.open_key_value_store()
+        stored = await kvs.get_value(CHILD_RUNS_KEY)
+        since = await registry.get_log_redirect_start('scrape-eu', 'old-run')
+
+    assert stored == {'scrape-eu': stored_record('new-run', 'RUNNING')}
+    assert since is None
+
+
+async def test_log_redirects_in_progress_are_recorded_in_one_write(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Persisting the log redirects in progress stores all of them with a single write to the default KVS."""
+    later_redirected_at = '2024-08-08T12:14:00.456000Z'
+
+    async with Actor:
+        kvs = await Actor.open_key_value_store()
+        await kvs.set_value(
+            CHILD_RUNS_KEY,
+            {'first': stored_record('first-run', 'RUNNING'), 'second': stored_record('second-run', 'RUNNING')},
+        )
+        registry = Actor._child_run_registry
+        await registry.load()
+        set_value = AsyncMock(wraps=kvs.set_value)
+        monkeypatch.setattr(kvs, 'set_value', set_value)
+
+        async with (
+            registry.track_log_redirect('first', 'first-run', make_streamed_log(LOG_REDIRECTED_AT)),
+            registry.track_log_redirect('second', 'second-run', make_streamed_log(later_redirected_at)),
+        ):
+            await registry.persist_log_redirects()
+            assert set_value.await_count == 1
+
+        stored = await kvs.get_value(CHILD_RUNS_KEY)
+
+    # Leaving the contexts finds both timestamps already recorded.
+    assert set_value.await_count == 1
+    assert stored == {
+        'first': stored_record('first-run', 'RUNNING', log_redirected_at=LOG_REDIRECTED_AT),
+        'second': stored_record('second-run', 'RUNNING', log_redirected_at=later_redirected_at),
+    }
+
+
+async def test_exit_removes_the_persist_state_listener(apify_event_manager: ApifyEventManager) -> None:
+    """After the Actor exits, a still-active event manager has no `PERSIST_STATE` listener of the Actor left."""
+    async with apify_event_manager:
+        async with Actor:
+            pass
+        listeners = apify_event_manager._listeners_to_wrappers.get(Event.PERSIST_STATE, {})
+
+    assert not listeners
 
 
 async def test_named_call_task_resurrects_recorded_run(apify_client_async_patcher: ApifyClientAsyncPatcher) -> None:
