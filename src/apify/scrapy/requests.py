@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from copy import deepcopy
+from copy import copy, deepcopy
 from logging import getLogger
 from typing import TYPE_CHECKING, Any, get_args
 
@@ -250,8 +250,11 @@ def to_scrapy_request(apify_request: ApifyRequest, spider: Spider) -> ScrapyRequ
     if apify_request.headers:
         scrapy_request.headers |= Headers(apify_request.headers)
 
-    # Add optional 'userData' field
+    # Add optional 'userData' field. The stored Scrapy request is left out: `meta` is serialized into the next
+    # stored request, so carrying it would nest every previous payload and double the size on each hop.
     if apify_request.user_data:
-        scrapy_request.meta['userData'] = apify_request.user_data
+        user_data = copy(apify_request.user_data)
+        user_data.pop('scrapy_request', None)
+        scrapy_request.meta['userData'] = user_data
 
     return scrapy_request
