@@ -478,9 +478,10 @@ async def test_concurrent_named_calls_redirect_the_run_log_once(
 ) -> None:
     """Concurrent calls under one name share one run, and only one of them redirects its log."""
     get_streamed_log = Mock(return_value=MagicMock())
-    # The run finishes only once all three calls wait for it, so the first redirect is still active when the other
-    # two calls reach theirs.
-    all_calls_waiting = asyncio.Barrier(3)
+    call_count = 3
+    # The run finishes only once all calls wait for it, so the first redirect is still active when the other calls reach
+    # `_wait_for_run`.
+    all_calls_waiting = asyncio.Barrier(call_count)
 
     async def wait_for_finish(*_args: Any, **_kwargs: Any) -> Run:
         await asyncio.wait_for(all_calls_waiting.wait(), timeout=10)
@@ -493,7 +494,7 @@ async def test_concurrent_named_calls_redirect_the_run_log_once(
     apify_client_async_patcher.patch('run', 'get_streamed_log', replacement_method=get_streamed_log)
 
     async with Actor:
-        calls = [getattr(Actor, method)('some-id', run_name='scrape-eu') for _ in range(3)]
+        calls = [getattr(Actor, method)('some-id', run_name='scrape-eu') for _ in range(call_count)]
         runs = await asyncio.gather(*calls)
 
     assert {run.status for run in runs} == {'SUCCEEDED'}
