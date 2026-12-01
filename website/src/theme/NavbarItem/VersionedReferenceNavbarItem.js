@@ -2,7 +2,6 @@ import React from 'react';
 import { useDocsVersionCandidates } from '@docusaurus/plugin-content-docs/client';
 import DefaultNavbarItem from '@theme/NavbarItem/DefaultNavbarItem';
 
-/* eslint-disable react/prop-types */
 export default function VersionedReferenceNavbarItem({ docsPluginId, ...props }) {
     const [version] = useDocsVersionCandidates(docsPluginId);
 
