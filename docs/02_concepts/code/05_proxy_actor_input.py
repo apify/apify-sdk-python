@@ -15,7 +15,7 @@ async def main() -> None:
             raise RuntimeError('No proxy configuration available.')
 
         proxy_url = await proxy_cfg.new_url()
-        Actor.log.info(f'Using proxy URL: {proxy_url}')
+        # The URL includes the proxy password. Pass it to your HTTP client, don't log it.
 
 
 if __name__ == '__main__':
