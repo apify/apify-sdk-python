@@ -58,7 +58,7 @@ from apify.storages import Dataset, KeyValueStore, RequestQueue
 
 if TYPE_CHECKING:
     import logging
-    from collections.abc import Awaitable, Callable, MutableMapping
+    from collections.abc import Awaitable, Callable, Mapping, MutableMapping, Sequence
     from decimal import Decimal
     from types import TracebackType
     from typing import Self
@@ -66,10 +66,19 @@ if TYPE_CHECKING:
     from apify_client._literals import ActorPermissionLevel
     from apify_client._models import Run
     from apify_client._resource_clients import RunClientAsync
+    from apify_client.types import StreamedBodySource
     from crawlee._types import JsonSerializable
     from crawlee.proxy_configuration import _NewUrlFunction
 
     from apify._webhook import Webhook
+
+    ActorInput = Mapping[str, Any] | Sequence[Mapping[str, Any]] | bytes | bytearray | str | StreamedBodySource
+    """Type for the `run_input` parameter on `Actor.start`, `Actor.call`, and `Actor.metamorph`.
+
+    A mapping or a sequence of mappings is serialized to JSON. Bytes and a string are sent as they are, typically with
+    a `content_type`, and a `StreamedBodySource` is streamed to the API in chunks. An Actor with an input schema
+    accepts only a JSON object.
+    """
 
 MainReturnType = TypeVar('MainReturnType')
 
@@ -1100,7 +1109,7 @@ class _ActorType:
     async def start(
         self,
         actor_id: str,
-        run_input: Any = None,
+        run_input: ActorInput | None = None,
         *,
         token: str | None = None,
         content_type: str | None = None,
@@ -1300,7 +1309,7 @@ class _ActorType:
     async def call(
         self,
         actor_id: str,
-        run_input: Any = None,
+        run_input: ActorInput | None = None,
         *,
         token: str | None = None,
         content_type: str | None = None,
@@ -1759,7 +1768,7 @@ class _ActorType:
     async def metamorph(
         self,
         target_actor_id: str,
-        run_input: Any = None,
+        run_input: ActorInput | None = None,
         *,
         target_actor_build: str | None = None,
         content_type: str | None = None,
