@@ -36,7 +36,7 @@
         "unist-util-visit": "^5.2.0"
     },
     "devDependencies": {
-        "@apify/oxlint-config": "^0.3.0",
+        "@apify/oxlint-config": "^0.4.0",
         "@apify/tsconfig": "^0.2.0",
         "@docusaurus/module-type-aliases": "^3.10.2",
         "@docusaurus/types": "^3.10.2",
