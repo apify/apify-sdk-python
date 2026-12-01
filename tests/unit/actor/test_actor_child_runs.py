@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import warnings
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
@@ -714,6 +715,19 @@ async def test_named_start_ignores_input_key_order(apify_client_async_patcher: A
 def test_checksum_matches_js_sdk(request_kwargs: dict[str, Any], expected: str) -> None:
     """The request checksum equals the one the JS SDK computes for the same Actor or task and input."""
     assert checksum_request(**request_kwargs) == expected
+
+
+@pytest.mark.parametrize(
+    'run_input',
+    [
+        pytest.param(io.BytesIO(b'{"a": 1}'), id='file-like object'),
+        pytest.param(iter([b'{"a": ', b'1}']), id='iterator of chunks'),
+    ],
+)
+def test_checksum_leaves_out_streamed_input(run_input: Any) -> None:
+    """A streamed input does not change the checksum, so a reattach after a migration does not compare it."""
+    without_input = checksum_request(actor_id='some-actor', task_id=None, run_input=None)
+    assert checksum_request(actor_id='some-actor', task_id=None, run_input=run_input) == without_input
 
 
 async def test_reattached_run_status_is_recorded(apify_client_async_patcher: ApifyClientAsyncPatcher) -> None:
