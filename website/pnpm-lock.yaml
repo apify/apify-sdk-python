@@ -180,7 +180,11 @@ importers:
     dependencies:
       '@apify/docs-theme':
 <<<<<<< Updated upstream
+<<<<<<< Updated upstream
         specifier: ^1.0.289
+=======
+        specifier: ^1.0.290
+>>>>>>> Stashed changes
         version: 1.0.290(f55a0f112555c81770c0f6d62b8b60ea)
 =======
         specifier: ^1.0.290
