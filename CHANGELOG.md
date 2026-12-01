@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+<!-- git-cliff-unreleased-start -->
+
+## 4.3.1 - **not yet released**
+
+### 🚀 Features
+
+- Stream the run log in `Actor.call_task` ([#1275](https://github.com/apify/apify-sdk-python/pull/1275)) ([d5f3665](https://github.com/apify/apify-sdk-python/commit/d5f3665bf1521b9e490674cf9b7bc5cfd5a94f85)) by [@vdusek](https://github.com/vdusek)
+
+<!-- git-cliff-unreleased-end -->
+
 ## [4.3.0](https://github.com/apify/apify-sdk-python/releases/tag/v4.3.0) (2026-11-18)
 
 ### 🚀 Features
