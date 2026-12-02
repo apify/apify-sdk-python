@@ -8,12 +8,13 @@ import math
 from abc import ABC, abstractmethod
 from contextlib import asynccontextmanager, suppress
 from logging import getLogger
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any
 from weakref import WeakValueDictionary
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from pydantic.alias_generators import to_camel
 
+from apify_client._resource_clients import RunClientAsync
 from apify_client.errors import NotFoundError
 from apify_client.http_clients import StreamedRequestBody
 
@@ -25,7 +26,6 @@ if TYPE_CHECKING:
     from apify_client import ApifyClientAsync
     from apify_client._literals import ActorPermissionLevel
     from apify_client._models import Run, WebhookRepresentation
-    from apify_client._resource_clients import RunClientAsync
 
     from apify.storages import KeyValueStore
 
@@ -95,17 +95,27 @@ class ChildRunRecord(BaseModel):
 
 
 @docs_group('Actor')
-class ChildRun(NamedTuple):
-    """A child run of this Actor run, as listed in `Actor.child_runs`."""
+class ChildRunClient(RunClientAsync):
+    """Client for a child run of this Actor run, as returned by `Actor.child_runs()`."""
 
-    key: str
-    """Key of the run in the child run registry, such as `run:<run ID>` or `name:<run name>`."""
+    def __init__(self, run_client: RunClientAsync, *, abort_with_parent: bool) -> None:
+        """Create the client from a client for the same run, with the settings of the API client that made it.
 
-    record: ChildRunRecord
-    """Read-only copy of the record stored in the child run registry."""
+        Args:
+            run_client: Client for the run, e.g. from `ApifyClientAsync.run()`.
+            abort_with_parent: Whether the run is aborted together with this Actor run.
+        """
+        # The state of a resource client comes from the private settings of the API client, so it is copied.
+        vars(self).update(vars(run_client))
+        self._abort_with_parent = abort_with_parent
 
-    client: RunClientAsync
-    """Client for the run."""
+    @property
+    def abort_with_parent(self) -> bool:
+        """Whether the run is aborted together with this Actor run.
+
+        The value is a snapshot from the time of the `Actor.child_runs()` call that returned this client.
+        """
+        return self._abort_with_parent
 
 
 @docs_group('Actor')
@@ -478,7 +488,8 @@ class ChildRunRegistry:
 
         Raises:
             ValueError: If the run recorded under `key` was started with a different request.
-            RuntimeError: If a new run with `abort_with_parent` would start while this Actor run is being aborted.
+            RuntimeError: If a new run with `abort_with_parent` would start while this Actor run is being aborted or
+                is exiting.
         """
         async with self._key_locks.setdefault(key, asyncio.Lock()):
             record = self._get_records().get(key)
@@ -541,7 +552,8 @@ class ChildRunRegistry:
             The run, and its key in the registry.
 
         Raises:
-            RuntimeError: If `abort_with_parent` is set and this Actor run is being aborted. No run is started.
+            RuntimeError: If `abort_with_parent` is set and this Actor run is being aborted or is exiting. No run is
+                started.
         """
         # The lock under a key of its own lets an abort of the child runs wait until the start is recorded.
         async with self._key_locks.setdefault(f'start:{next(self._start_ids)}', asyncio.Lock()):
@@ -554,8 +566,8 @@ class ChildRunRegistry:
             self._clients[key] = client
             return run, key
 
-    def child_runs(self, default_client: ApifyClientAsync) -> list[ChildRun]:
-        """Return the key, the record and a client of every recorded run, in recording order.
+    def child_runs(self, default_client: ApifyClientAsync) -> list[ChildRunClient]:
+        """Return a client for every recorded run, in recording order.
 
         Each client comes from the client its key was last started or looked up with in this process, so a run started
         with a custom token uses that token.
@@ -564,10 +576,10 @@ class ChildRunRegistry:
             default_client: Client used for a key not started or looked up in this process, e.g. one recorded by
                 an earlier process of this Actor run.
         """
-        child_runs: list[ChildRun] = []
+        child_runs: list[ChildRunClient] = []
         for key, record in self._get_records().items():
-            client = self._clients.get(key, default_client)
-            child_runs.append(ChildRun(key=key, record=record, client=client.run(record.run_id)))
+            run_client = self._clients.get(key, default_client).run(record.run_id)
+            child_runs.append(ChildRunClient(run_client, abort_with_parent=record.abort_with_parent))
         return child_runs
 
     async def update(self, key: str, run: Run) -> None:
@@ -608,6 +620,13 @@ class ChildRunRegistry:
                 'Stopped waiting for the child runs to be aborted with the parent after %d s',
                 ABORT_WITH_PARENT_TIMEOUT_SECS,
             )
+
+    def reset_abort(self) -> None:
+        """Let runs with `abort_with_parent` start again, and let the next abort send its requests.
+
+        The Actor calls this once it has exited, so that it can be entered again in the same process.
+        """
+        self._abort_task = None
 
     async def _abort_runs_with_parent(self, default_client: ApifyClientAsync) -> None:
         # The abort can begin before the Actor has loaded the registry.
@@ -806,7 +825,8 @@ class ChildRunRegistry:
     def _check_not_aborting(self, name: str, *, abort_with_parent: bool) -> None:
         if abort_with_parent and self._abort_task is not None:
             raise RuntimeError(
-                f'Child run "{name}" with `abort_with_parent` was not started, since this Actor run is being aborted.'
+                f'Child run "{name}" with `abort_with_parent` was not started, since this Actor run is being aborted '
+                'or is exiting.'
             )
 
     async def load(self) -> None:
@@ -816,7 +836,6 @@ class ChildRunRegistry:
         exited it in the same process.
         """
         self._is_closed = False
-        self._abort_task = None
         self._starts_allowed.set()
         async with self._lock:
             try:

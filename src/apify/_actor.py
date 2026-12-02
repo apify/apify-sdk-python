@@ -77,7 +77,7 @@ if TYPE_CHECKING:
     from crawlee._types import JsonSerializable
     from crawlee.proxy_configuration import _NewUrlFunction
 
-    from apify._child_runs import ChildRun, ChildRunTracker
+    from apify._child_runs import ChildRunClient, ChildRunTracker
     from apify._webhook import Webhook
 
 MainReturnType = TypeVar('MainReturnType')
@@ -87,7 +87,7 @@ _ensure_context = ensure_context('_active')
 
 def _warn_child_runs_experimental() -> None:
     warnings.warn(
-        'Child run features (`run_name`, `abort_with_parent`, `Actor.child_runs`, `child_run_tracker` and '
+        'Child run features (`run_name`, `abort_with_parent`, `Actor.child_runs()`, `child_run_tracker` and '
         '`max_concurrent_child_runs`) are experimental. Their behavior and interface may change in future versions.',
         UserWarning,
         # This helper, the SDK method, and its `ensure_context` wrapper sit between the warning and the caller.
@@ -178,7 +178,7 @@ class _ActorType:
                 `Actor.call`, `Actor.start_task` and `Actor.call_task`. `default` keeps it in the default key-value
                 store, `KeyValueStoreChildRunTracker` with a `key`, `id`, `name` or `alias` keeps it under another key
                 or in another key-value store, and a custom `ChildRunTracker` can keep it elsewhere. `None` turns child
-                run tracking off, with `Actor.child_runs`, `run_name` and `abort_with_parent`. Child run tracking is
+                run tracking off, with `Actor.child_runs()`, `run_name` and `abort_with_parent`. Child run tracking is
                 experimental, so its behavior and interface may change in future versions.
             disable_excessive_child_run_warning: Whether to mute the warning logged once the child run registry holds
                 many records.
@@ -347,7 +347,7 @@ class _ActorType:
 
         - Stops forwarding crawler status messages to the run status message.
         - Rejects new child run starts, and waits up to 10 s for the ones already sent to be recorded.
-        - With a non-zero exit code, aborts the child runs started with `abort_with_parent`, waiting up to 10 s.
+        - Aborts the child runs started with `abort_with_parent`, waiting up to 10 s.
         - Emits the `EXIT` event.
         - Cancels periodic `PERSIST_STATE` events.
         - Sends a final `PERSIST_STATE` event.
@@ -388,7 +388,7 @@ class _ActorType:
             self._child_run_registry.close()
             await self._child_run_registry.wait_for_starts_in_flight()
 
-            if self.exit_code != 0 and self._child_run_registry.is_enabled:
+            if self._child_run_registry.is_enabled:
                 await self._abort_child_runs()
 
             if self.status_message is not None:
@@ -429,6 +429,7 @@ class _ActorType:
         finally:
             self._internal_listeners.close()
             self._active = False
+            self._child_run_registry.reset_abort()
 
         if reraise_control_flow:
             # Return without `sys.exit()` so the original exception re-raises.
@@ -504,25 +505,23 @@ class _ActorType:
             self._apify_client = self.new_client()
         return self._apify_client
 
-    @property
     @_ensure_context
-    def child_runs(self) -> list[ChildRun]:
-        """The child runs of this Actor run, in the order in which they were started.
+    async def child_runs(self) -> list[ChildRunClient]:
+        """Return a client for every child run of this Actor run, in the order in which the runs were started.
 
         Every run started by `Actor.start`, `Actor.call`, `Actor.start_task` or `Actor.call_task` is listed, also one
-        started by an earlier process of this Actor run, before a migration, reboot or resurrection. Each entry holds
-        the `key` of the run in the child run registry (`run:<run ID>`, `name:<run name>` for a run started with
-        a `run_name`, or `implicit:<checksum>` for a run with an implicit run name from
-        `Configuration.auto_memoize_child_runs`), the stored `record`, and a `client` for the run:
+        started by an earlier process of this Actor run, before a migration, reboot or resurrection. Each client has
+        the read-only `abort_with_parent` property:
 
         ```python
-        for key, record, client in Actor.child_runs:
-            run = await client.wait_for_finish()
+        child_runs = await Actor.child_runs()
+        marked = [client for client in child_runs if client.abort_with_parent]
+        await asyncio.gather(*(client.wait_for_finish() for client in marked))
         ```
 
-        `record.status` is the last status this Actor run observed, so it can be out of date, and `client.get()`
-        returns the current run. A run started or returned with a custom `token` in this process has a client with
-        that token. Tokens are not stored, so a run recorded by an earlier process has the default client.
+        `abort_with_parent` is a snapshot from the time of the call, and `await client.get()` returns the current run.
+        A run started or returned with a custom `token` in this process has a client with that token. Tokens are not
+        stored, so a run recorded by an earlier process has the default client.
 
         Raises:
             RuntimeError: If child run tracking is turned off with `child_run_tracker=None`.
@@ -532,7 +531,7 @@ class _ActorType:
         """
         _warn_child_runs_experimental()
         if not self._child_run_registry.is_enabled:
-            raise RuntimeError('`Actor.child_runs` is not available, since child run tracking is turned off.')
+            raise RuntimeError('`Actor.child_runs()` is not available, since child run tracking is turned off.')
         return self._child_run_registry.child_runs(self.apify_client)
 
     @cached_property
@@ -1222,9 +1221,9 @@ class _ActorType:
                 logged. It raises a `ValueError` with child run tracking off. Named child runs are experimental, so
                 their behavior and interface may change in future versions.
             abort_with_parent: If true, the child run is gracefully aborted when this Actor run receives the
-                `ABORTING` event, or exits with a non-zero exit code (`Actor.fail()`, `Actor.exit()` with a non-zero
-                code, or an exception that leaves `async with Actor`), also after a migration, reboot or resurrection.
-                A forced abort, a timeout, an out-of-memory kill or a normal finish of this Actor run leaves the child
+                `ABORTING` event, or exits with any exit code (`Actor.exit()`, `Actor.fail()`, or leaving
+                `async with Actor`, also with an exception), also after a migration, reboot or resurrection. A forced
+                abort, a timeout, an out-of-memory kill or a process that ends without `Actor.exit()` leaves the child
                 running, and so does a child resurrected outside these methods, e.g. with `client.resurrect()`, since
                 its recorded status stays terminal. For a call with a `run_name` that returns a recorded run, `True`
                 and `False` replace the recorded value and `None` keeps it. Once the child runs are being aborted,
@@ -1426,9 +1425,9 @@ class _ActorType:
                 logged. It raises a `ValueError` with child run tracking off. Named child runs are experimental, so
                 their behavior and interface may change in future versions.
             abort_with_parent: If true, the child run is gracefully aborted when this Actor run receives the
-                `ABORTING` event, or exits with a non-zero exit code (`Actor.fail()`, `Actor.exit()` with a non-zero
-                code, or an exception that leaves `async with Actor`), also after a migration, reboot or resurrection.
-                A forced abort, a timeout, an out-of-memory kill or a normal finish of this Actor run leaves the child
+                `ABORTING` event, or exits with any exit code (`Actor.exit()`, `Actor.fail()`, or leaving
+                `async with Actor`, also with an exception), also after a migration, reboot or resurrection. A forced
+                abort, a timeout, an out-of-memory kill or a process that ends without `Actor.exit()` leaves the child
                 running, and so does a child resurrected outside these methods, e.g. with `client.resurrect()`, since
                 its recorded status stays terminal. For a call with a `run_name` that returns a recorded run, `True`
                 and `False` replace the recorded value and `None` keeps it. Once the child runs are being aborted,
@@ -1671,9 +1670,9 @@ class _ActorType:
                 logged. It raises a `ValueError` with child run tracking off. Named child runs are experimental, so
                 their behavior and interface may change in future versions.
             abort_with_parent: If true, the child run is gracefully aborted when this Actor run receives the
-                `ABORTING` event, or exits with a non-zero exit code (`Actor.fail()`, `Actor.exit()` with a non-zero
-                code, or an exception that leaves `async with Actor`), also after a migration, reboot or resurrection.
-                A forced abort, a timeout, an out-of-memory kill or a normal finish of this Actor run leaves the child
+                `ABORTING` event, or exits with any exit code (`Actor.exit()`, `Actor.fail()`, or leaving
+                `async with Actor`, also with an exception), also after a migration, reboot or resurrection. A forced
+                abort, a timeout, an out-of-memory kill or a process that ends without `Actor.exit()` leaves the child
                 running, and so does a child resurrected outside these methods, e.g. with `client.resurrect()`, since
                 its recorded status stays terminal. For a call with a `run_name` that returns a recorded run, `True`
                 and `False` replace the recorded value and `None` keeps it. Once the child runs are being aborted,
@@ -1776,9 +1775,9 @@ class _ActorType:
                 logged. It raises a `ValueError` with child run tracking off. Named child runs are experimental, so
                 their behavior and interface may change in future versions.
             abort_with_parent: If true, the child run is gracefully aborted when this Actor run receives the
-                `ABORTING` event, or exits with a non-zero exit code (`Actor.fail()`, `Actor.exit()` with a non-zero
-                code, or an exception that leaves `async with Actor`), also after a migration, reboot or resurrection.
-                A forced abort, a timeout, an out-of-memory kill or a normal finish of this Actor run leaves the child
+                `ABORTING` event, or exits with any exit code (`Actor.exit()`, `Actor.fail()`, or leaving
+                `async with Actor`, also with an exception), also after a migration, reboot or resurrection. A forced
+                abort, a timeout, an out-of-memory kill or a process that ends without `Actor.exit()` leaves the child
                 running, and so does a child resurrected outside these methods, e.g. with `client.resurrect()`, since
                 its recorded status stays terminal. For a call with a `run_name` that returns a recorded run, `True`
                 and `False` replace the recorded value and `None` keeps it. Once the child runs are being aborted,
