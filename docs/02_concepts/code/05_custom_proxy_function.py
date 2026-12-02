@@ -26,11 +26,11 @@ async def main() -> None:
         if not proxy_cfg:
             raise RuntimeError('No proxy configuration available.')
 
+        # http://my-custom-proxy-supporting-sessions.com/?session-id=a
         proxy_url_with_session = await proxy_cfg.new_url('a')
-        Actor.log.info(f'Using proxy URL: {proxy_url_with_session}')
 
+        # http://my-custom-proxy-not-supporting-sessions.com
         proxy_url_without_session = await proxy_cfg.new_url()
-        Actor.log.info(f'Using proxy URL: {proxy_url_without_session}')
 
 
 if __name__ == '__main__':

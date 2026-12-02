@@ -16,7 +16,7 @@ async def main() -> None:
             return
 
         proxy_url = await proxy_cfg.new_url()
-        Actor.log.info(f'Proxy URL: {proxy_url}')
+        # The URL includes the proxy password. Pass it to your HTTP client, don't log it.
 
 
 if __name__ == '__main__':
