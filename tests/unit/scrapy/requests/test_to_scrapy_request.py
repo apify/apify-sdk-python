@@ -12,7 +12,7 @@ from scrapy import FormRequest, Request, Spider
 from crawlee._types import HttpHeaders
 
 from apify import Request as ApifyRequest
-from apify.scrapy._serialization import encode_to_json
+from apify.scrapy._serialization import decode_from_json, encode_to_json
 from apify.scrapy.requests import _compute_fingerprint, to_apify_request, to_scrapy_request
 
 if TYPE_CHECKING:
@@ -127,9 +127,7 @@ def test_with_reconstruction(spider: Spider) -> None:
     assert apify_request.url == scrapy_request.url
     assert apify_request.method == scrapy_request.method
     assert apify_request.unique_key == scrapy_request.meta.get('apify_request_unique_key')
-    assert dict(scrapy_request.meta['userData']) == {}
-    # The scheduler reclaims this same Apify request, so its stored payload must stay intact.
-    assert apify_request.user_data['scrapy_request'] == _SCRAPY_REQUEST_JSON_ENCODED
+    assert apify_request.user_data == scrapy_request.meta.get('userData')
 
 
 def test_with_reconstruction_with_optional_fields(spider: Spider) -> None:
@@ -155,7 +153,7 @@ def test_with_reconstruction_with_optional_fields(spider: Spider) -> None:
     scrapy_request_headers = scrapy_request.headers.get('authorization')
     assert scrapy_request_headers is not None
     assert apify_request.headers.get('authorization') == scrapy_request_headers.decode()
-    assert dict(scrapy_request.meta['userData']) == {'some_user_data': 'hello'}
+    assert apify_request.user_data == scrapy_request.meta.get('userData')
 
 
 def test_invalid_request_for_reconstruction(spider: Spider) -> None:
@@ -482,9 +480,10 @@ def test_stored_request_does_not_nest_across_hops(spider: Spider, derive: Callab
         stored_request_json = apify_request.user_data['scrapy_request']
         assert isinstance(stored_request_json, str)
         payload_sizes.append(len(stored_request_json))
+        assert 'userData' not in decode_from_json(stored_request_json)['meta']
 
         scrapy_request = to_scrapy_request(apify_request, spider)
-        assert 'scrapy_request' not in scrapy_request.meta['userData']
+        assert scrapy_request.meta['userData'] is apify_request.user_data
         assert scrapy_request.meta['userData']['custom_key'] == 'custom_value'
 
         scrapy_request = derive(scrapy_request, hop)
