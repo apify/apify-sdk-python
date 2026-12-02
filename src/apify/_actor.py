@@ -333,7 +333,7 @@ class _ActorType:
         case the Actor:
 
         - Stops forwarding crawler status messages to the run status message.
-        - With a non-zero exit code, aborts the child runs started with `abort_with_parent`, waiting up to 10 s.
+        - Aborts the child runs started with `abort_with_parent`, waiting up to 10 s.
         - Emits the `EXIT` event.
         - Cancels periodic `PERSIST_STATE` events.
         - Sends a final `PERSIST_STATE` event.
@@ -370,7 +370,7 @@ class _ActorType:
         self.event_manager.off(event=Event.CRAWLER_STATUS, listener=self._forward_crawler_status)
 
         async def finalize() -> None:
-            if self.exit_code != 0 and self._child_run_registry.is_enabled:
+            if self._child_run_registry.is_enabled:
                 await self._abort_child_runs()
 
             if self.status_message is not None:
@@ -411,6 +411,7 @@ class _ActorType:
         finally:
             self._internal_listeners.close()
             self._active = False
+            self._child_run_registry.reset_abort()
 
         if reraise_control_flow:
             # Return without `sys.exit()` so the original exception re-raises.
@@ -1200,9 +1201,9 @@ class _ActorType:
                 logged. It raises a `ValueError` with child run tracking off. Named child runs are experimental, so
                 their behavior and interface may change in future versions.
             abort_with_parent: If true, the child run is gracefully aborted when this Actor run receives the
-                `ABORTING` event, or exits with a non-zero exit code (`Actor.fail()`, `Actor.exit()` with a non-zero
-                code, or an exception that leaves `async with Actor`), also after a migration, reboot or resurrection.
-                A forced abort, a timeout, an out-of-memory kill or a normal finish of this Actor run leaves the child
+                `ABORTING` event, or exits with any exit code (`Actor.exit()`, `Actor.fail()`, or leaving
+                `async with Actor`, also with an exception), also after a migration, reboot or resurrection. A forced
+                abort, a timeout, an out-of-memory kill or a process that ends without `Actor.exit()` leaves the child
                 running, and so does a child resurrected outside these methods, e.g. with `client.resurrect()`, since
                 its recorded status stays terminal. For a call with a `run_name` that returns a recorded run, `True`
                 and `False` replace the recorded value and `None` keeps it. Once the child runs are being aborted,
@@ -1404,9 +1405,9 @@ class _ActorType:
                 logged. It raises a `ValueError` with child run tracking off. Named child runs are experimental, so
                 their behavior and interface may change in future versions.
             abort_with_parent: If true, the child run is gracefully aborted when this Actor run receives the
-                `ABORTING` event, or exits with a non-zero exit code (`Actor.fail()`, `Actor.exit()` with a non-zero
-                code, or an exception that leaves `async with Actor`), also after a migration, reboot or resurrection.
-                A forced abort, a timeout, an out-of-memory kill or a normal finish of this Actor run leaves the child
+                `ABORTING` event, or exits with any exit code (`Actor.exit()`, `Actor.fail()`, or leaving
+                `async with Actor`, also with an exception), also after a migration, reboot or resurrection. A forced
+                abort, a timeout, an out-of-memory kill or a process that ends without `Actor.exit()` leaves the child
                 running, and so does a child resurrected outside these methods, e.g. with `client.resurrect()`, since
                 its recorded status stays terminal. For a call with a `run_name` that returns a recorded run, `True`
                 and `False` replace the recorded value and `None` keeps it. Once the child runs are being aborted,
@@ -1643,9 +1644,9 @@ class _ActorType:
                 logged. It raises a `ValueError` with child run tracking off. Named child runs are experimental, so
                 their behavior and interface may change in future versions.
             abort_with_parent: If true, the child run is gracefully aborted when this Actor run receives the
-                `ABORTING` event, or exits with a non-zero exit code (`Actor.fail()`, `Actor.exit()` with a non-zero
-                code, or an exception that leaves `async with Actor`), also after a migration, reboot or resurrection.
-                A forced abort, a timeout, an out-of-memory kill or a normal finish of this Actor run leaves the child
+                `ABORTING` event, or exits with any exit code (`Actor.exit()`, `Actor.fail()`, or leaving
+                `async with Actor`, also with an exception), also after a migration, reboot or resurrection. A forced
+                abort, a timeout, an out-of-memory kill or a process that ends without `Actor.exit()` leaves the child
                 running, and so does a child resurrected outside these methods, e.g. with `client.resurrect()`, since
                 its recorded status stays terminal. For a call with a `run_name` that returns a recorded run, `True`
                 and `False` replace the recorded value and `None` keeps it. Once the child runs are being aborted,
@@ -1748,9 +1749,9 @@ class _ActorType:
                 logged. It raises a `ValueError` with child run tracking off. Named child runs are experimental, so
                 their behavior and interface may change in future versions.
             abort_with_parent: If true, the child run is gracefully aborted when this Actor run receives the
-                `ABORTING` event, or exits with a non-zero exit code (`Actor.fail()`, `Actor.exit()` with a non-zero
-                code, or an exception that leaves `async with Actor`), also after a migration, reboot or resurrection.
-                A forced abort, a timeout, an out-of-memory kill or a normal finish of this Actor run leaves the child
+                `ABORTING` event, or exits with any exit code (`Actor.exit()`, `Actor.fail()`, or leaving
+                `async with Actor`, also with an exception), also after a migration, reboot or resurrection. A forced
+                abort, a timeout, an out-of-memory kill or a process that ends without `Actor.exit()` leaves the child
                 running, and so does a child resurrected outside these methods, e.g. with `client.resurrect()`, since
                 its recorded status stays terminal. For a call with a `run_name` that returns a recorded run, `True`
                 and `False` replace the recorded value and `None` keeps it. Once the child runs are being aborted,

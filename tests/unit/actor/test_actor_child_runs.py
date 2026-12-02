@@ -998,6 +998,7 @@ async def test_child_runs_includes_run_started_in_this_process(
 ) -> None:
     """A run started by a named start shows up in `Actor.child_runs()` right away, with its `abort_with_parent`."""
     apify_client_async_patcher.patch('actor', 'start', return_value=make_run('new-run', 'READY'))
+    apify_client_async_patcher.patch('run', 'abort', return_value=make_run('new-run', 'ABORTING'))
 
     async with Actor:
         await Actor.start('some-actor', run_name='scrape-eu', abort_with_parent=True)
@@ -1139,6 +1140,7 @@ async def test_abort_with_parent_rejects_custom_token(
 async def test_named_start_records_abort_with_parent(apify_client_async_patcher: ApifyClientAsyncPatcher) -> None:
     """A named start with `abort_with_parent` records the flag with the run."""
     apify_client_async_patcher.patch('actor', 'start', return_value=make_run('new-run', 'READY'))
+    apify_client_async_patcher.patch('run', 'abort', return_value=make_run('new-run', 'ABORTING'))
 
     async with Actor:
         await Actor.start('some-actor', run_name='scrape-eu', abort_with_parent=True)
@@ -1168,6 +1170,7 @@ async def test_reattach_replaces_recorded_abort_with_parent(
 ) -> None:
     """Reattaching under a name records the `abort_with_parent` value of the latest call."""
     apify_client_async_patcher.patch('run', 'get', return_value=make_run('old-run', 'RUNNING'))
+    apify_client_async_patcher.patch('run', 'abort', return_value=make_run('old-run', 'ABORTING'))
 
     async with Actor:
         await record_child_run('scrape-eu', 'old-run')
@@ -1462,17 +1465,19 @@ async def test_named_start_without_abort_with_parent_is_not_blocked_once_abortin
 async def test_exit_removes_the_aborting_listener(
     apify_client_async_patcher: ApifyClientAsyncPatcher, apify_event_manager: ApifyEventManager
 ) -> None:
-    """After the Actor exits, an `ABORTING` event on a still-active event manager aborts no child run."""
+    """After the Actor exits, an `ABORTING` event on a still-active event manager aborts no more child runs."""
     apify_client_async_patcher.patch('actor', 'start', return_value=make_run('new-run', 'READY'))
     apify_client_async_patcher.patch('run', 'abort', return_value=make_run('new-run', 'ABORTING'))
 
     async with apify_event_manager:
         async with Actor:
             await Actor.start('some-actor', run_name='scrape-eu', abort_with_parent=True)
+        aborts_on_exit = len(apify_client_async_patcher.calls['run']['abort'])
         apify_event_manager.emit(event=Event.ABORTING, event_data=EventAbortingData())
         await apify_event_manager.wait_for_all_listeners_to_complete()
 
-    assert apify_client_async_patcher.calls['run']['abort'] == []
+    assert aborts_on_exit == 1
+    assert len(apify_client_async_patcher.calls['run']['abort']) == 1
 
 
 async def test_removing_all_aborting_listeners_keeps_aborting_child_runs(
@@ -1872,15 +1877,16 @@ async def test_unnamed_run_with_abort_with_parent_is_aborted_on_aborting(
 @pytest.mark.parametrize(
     'exit_kind',
     [
+        pytest.param('exit', id='exit'),
         pytest.param('fail', id='fail'),
         pytest.param('exit with non-zero code', id='exit with non-zero code'),
         pytest.param('exception', id='exception'),
     ],
 )
-async def test_non_zero_exit_aborts_marked_child_runs(
+async def test_exit_aborts_marked_child_runs(
     apify_client_async_patcher: ApifyClientAsyncPatcher, exit_kind: str
 ) -> None:
-    """A non-zero exit of the parent aborts the marked child runs, also without the `ABORTING` event."""
+    """Every exit of the parent aborts the marked child runs, also without the `ABORTING` event."""
     runs = iter([make_run('marked-run', 'READY'), make_run('other-run', 'READY')])
     apify_client_async_patcher.patch('actor', 'start', replacement_method=lambda *_args, **_kwargs: next(runs))
     apify_client_async_patcher.patch('run', 'abort', return_value=make_run('marked-run', 'ABORTING'))
@@ -1889,7 +1895,9 @@ async def test_non_zero_exit_aborts_marked_child_runs(
     await actor.init()
     await actor.start('some-actor', abort_with_parent=True)
     await actor.start('some-actor')
-    if exit_kind == 'fail':
+    if exit_kind == 'exit':
+        await actor.exit()
+    elif exit_kind == 'fail':
         await actor.fail()
     elif exit_kind == 'exit with non-zero code':
         await actor.exit(exit_code=3)
@@ -1901,15 +1909,22 @@ async def test_non_zero_exit_aborts_marked_child_runs(
     assert abort_kwargs == {'gracefully': True}
 
 
-async def test_clean_exit_leaves_marked_child_runs(apify_client_async_patcher: ApifyClientAsyncPatcher) -> None:
-    """A clean exit of the parent does not abort the child runs marked `abort_with_parent`."""
-    apify_client_async_patcher.patch('actor', 'start', return_value=make_run('new-run', 'READY'))
-    apify_client_async_patcher.patch('run', 'abort', return_value=make_run('new-run', 'ABORTING'))
+async def test_actor_entered_again_after_exit_starts_and_aborts_marked_child_runs(
+    apify_client_async_patcher: ApifyClientAsyncPatcher,
+) -> None:
+    """After an exit, the Actor entered again in the same process starts marked runs, and its next exit aborts them."""
+    runs = iter([make_run('first-run', 'READY'), make_run('second-run', 'READY')])
+    apify_client_async_patcher.patch('actor', 'start', replacement_method=lambda *_args, **_kwargs: next(runs))
+    apify_client_async_patcher.patch('run', 'abort', return_value=make_run('first-run', 'ABORTING'))
 
     async with Actor:
         await Actor.start('some-actor', abort_with_parent=True)
 
-    assert apify_client_async_patcher.calls['run']['abort'] == []
+    async with Actor:
+        await Actor.start('some-actor', abort_with_parent=True)
+
+    aborted_run_ids = [args[0].resource_id for args, _ in apify_client_async_patcher.calls['run']['abort']]
+    assert aborted_run_ids == ['first-run', 'first-run', 'second-run']
 
 
 async def test_abort_skips_runs_with_terminal_recorded_status(
@@ -1937,7 +1952,7 @@ async def test_abort_skips_runs_with_terminal_recorded_status(
 async def test_aborting_and_failing_abort_child_runs_once(
     apify_client_async_patcher: ApifyClientAsyncPatcher, apify_event_manager: ApifyEventManager
 ) -> None:
-    """The `ABORTING` event and the non-zero exit that follows it send one abort request per child run."""
+    """The `ABORTING` event and the exit that follows it send one abort request per child run."""
     apify_client_async_patcher.patch('actor', 'start', return_value=make_run('new-run', 'READY'))
     apify_client_async_patcher.patch('run', 'abort', return_value=make_run('new-run', 'ABORTING'))
 
@@ -1956,7 +1971,7 @@ async def test_exit_stops_waiting_for_slow_child_run_abort(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A non-zero exit waits for the abort of the child runs only up to the time limit, then logs a warning."""
+    """An exit waits for the abort of the child runs only up to the time limit, then logs a warning."""
     monkeypatch.setattr(_child_runs, 'ABORT_WITH_PARENT_TIMEOUT_SECS', 0.1)
     never_finishes = asyncio.Event()
 
@@ -1987,6 +2002,7 @@ async def test_named_call_abort_with_parent_none_keeps_recorded_value(
 ) -> None:
     """A named call returning a recorded run keeps its `abortWithParent` with `None` and replaces it otherwise."""
     apify_client_async_patcher.patch('run', 'get', return_value=make_run('old-run', 'RUNNING'))
+    apify_client_async_patcher.patch('run', 'abort', return_value=make_run('old-run', 'ABORTING'))
 
     async with Actor:
         kvs = await Actor.open_key_value_store()

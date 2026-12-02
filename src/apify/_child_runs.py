@@ -437,7 +437,8 @@ class ChildRunRegistry:
 
         Raises:
             ValueError: If the run recorded under `key` was started with a different request.
-            RuntimeError: If a new run with `abort_with_parent` would start while this Actor run is being aborted.
+            RuntimeError: If a new run with `abort_with_parent` would start while this Actor run is being aborted or
+                is exiting.
         """
         async with self._key_locks.setdefault(key, asyncio.Lock()):
             record = self._get_records().get(key)
@@ -498,7 +499,8 @@ class ChildRunRegistry:
             The run, and its key in the registry.
 
         Raises:
-            RuntimeError: If `abort_with_parent` is set and this Actor run is being aborted. No run is started.
+            RuntimeError: If `abort_with_parent` is set and this Actor run is being aborted or is exiting. No run is
+                started.
         """
         # The lock under a key of its own lets an abort of the child runs wait until the start is recorded.
         async with self._key_locks.setdefault(f'start:{next(self._start_ids)}', asyncio.Lock()):
@@ -561,6 +563,13 @@ class ChildRunRegistry:
                 ABORT_WITH_PARENT_TIMEOUT_SECS,
             )
 
+    def reset_abort(self) -> None:
+        """Let runs with `abort_with_parent` start again, and let the next abort send its requests.
+
+        The Actor calls this once it has exited, so that it can be entered again in the same process.
+        """
+        self._abort_task = None
+
     async def _abort_runs_with_parent(self, default_client: ApifyClientAsync) -> None:
         # The abort can begin before the Actor has loaded the registry.
         await self._loaded.wait()
@@ -596,7 +605,8 @@ class ChildRunRegistry:
     def _check_not_aborting(self, name: str, *, abort_with_parent: bool) -> None:
         if abort_with_parent and self._abort_task is not None:
             raise RuntimeError(
-                f'Child run "{name}" with `abort_with_parent` was not started, since this Actor run is being aborted.'
+                f'Child run "{name}" with `abort_with_parent` was not started, since this Actor run is being aborted '
+                'or is exiting.'
             )
 
     async def load(self) -> None:
