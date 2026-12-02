@@ -76,7 +76,7 @@ if TYPE_CHECKING:
     from crawlee._types import JsonSerializable
     from crawlee.proxy_configuration import _NewUrlFunction
 
-    from apify._child_runs import ChildRun, ChildRunTracker
+    from apify._child_runs import ChildRunClient, ChildRunTracker
     from apify._webhook import Webhook
 
 MainReturnType = TypeVar('MainReturnType')
@@ -86,7 +86,7 @@ _ensure_context = ensure_context('_active')
 
 def _warn_child_runs_experimental() -> None:
     warnings.warn(
-        'Child run features (`run_name`, `abort_with_parent`, `Actor.child_runs` and `child_run_tracker`) are '
+        'Child run features (`run_name`, `abort_with_parent`, `Actor.child_runs()` and `child_run_tracker`) are '
         'experimental. Their behavior and interface may change in future versions.',
         UserWarning,
         # This helper, the SDK method, and its `ensure_context` wrapper sit between the warning and the caller.
@@ -176,7 +176,7 @@ class _ActorType:
                 `Actor.call`, `Actor.start_task` and `Actor.call_task`. `default` keeps it in the default key-value
                 store, `KeyValueStoreChildRunTracker` with a `key`, `id`, `name` or `alias` keeps it under another key
                 or in another key-value store, and a custom `ChildRunTracker` can keep it elsewhere. `None` turns child
-                run tracking off, with `Actor.child_runs`, `run_name` and `abort_with_parent`. Child run tracking is
+                run tracking off, with `Actor.child_runs()`, `run_name` and `abort_with_parent`. Child run tracking is
                 experimental, so its behavior and interface may change in future versions.
             disable_excessive_child_run_warning: Whether to mute the warning logged once the child run registry holds
                 many records.
@@ -473,24 +473,23 @@ class _ActorType:
             self._apify_client = self.new_client()
         return self._apify_client
 
-    @property
     @_ensure_context
-    def child_runs(self) -> list[ChildRun]:
-        """The child runs of this Actor run, in the order in which they were started.
+    async def child_runs(self) -> list[ChildRunClient]:
+        """Return a client for every child run of this Actor run, in the order in which the runs were started.
 
         Every run started by `Actor.start`, `Actor.call`, `Actor.start_task` or `Actor.call_task` is listed, also one
-        started by an earlier process of this Actor run, before a migration, reboot or resurrection. Each entry holds
-        the `key` of the run in the child run registry (`run:<run ID>`, or `name:<run name>` for a run started with
-        a `run_name`), the stored `record`, and a `client` for the run:
+        started by an earlier process of this Actor run, before a migration, reboot or resurrection. Each client has
+        the read-only `abort_with_parent` property:
 
         ```python
-        for key, record, client in Actor.child_runs:
-            run = await client.wait_for_finish()
+        child_runs = await Actor.child_runs()
+        marked = [client for client in child_runs if client.abort_with_parent]
+        await asyncio.gather(*(client.wait_for_finish() for client in marked))
         ```
 
-        `record.status` is the last status this Actor run observed, so it can be out of date, and `client.get()`
-        returns the current run. A run started or returned with a custom `token` in this process has a client with
-        that token. Tokens are not stored, so a run recorded by an earlier process has the default client.
+        `abort_with_parent` is a snapshot from the time of the call, and `await client.get()` returns the current run.
+        A run started or returned with a custom `token` in this process has a client with that token. Tokens are not
+        stored, so a run recorded by an earlier process has the default client.
 
         Raises:
             RuntimeError: If child run tracking is turned off with `child_run_tracker=None`.
@@ -500,7 +499,7 @@ class _ActorType:
         """
         _warn_child_runs_experimental()
         if not self._child_run_registry.is_enabled:
-            raise RuntimeError('`Actor.child_runs` is not available, since child run tracking is turned off.')
+            raise RuntimeError('`Actor.child_runs()` is not available, since child run tracking is turned off.')
         return self._child_run_registry.child_runs(self.apify_client)
 
     @cached_property

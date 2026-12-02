@@ -10,9 +10,9 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
-from pydantic import ValidationError
 
 from apify_client._models import Run
+from apify_client._resource_clients import RunClientAsync
 from apify_client.errors import NotFoundError
 from crawlee import service_locator
 from crawlee.events import Event, EventAbortingData
@@ -21,7 +21,7 @@ from apify import Actor, Configuration, Webhook, _child_runs
 from apify._actor import _ActorType
 from apify._child_runs import (
     CHILD_RUNS_KEY,
-    ChildRun,
+    ChildRunClient,
     ChildRunRecord,
     ChildRunRegistry,
     ChildRunTracker,
@@ -93,11 +93,16 @@ def stored_registry(
     return {'runs': {**named_runs, **(runs or {})}}
 
 
-def named_child_runs(child_runs: list[ChildRun]) -> dict[str, ChildRun]:
-    """Return the entries of `Actor.child_runs` started with a run name, by that name."""
-    return {
-        child_run.key.removeprefix('name:'): child_run for child_run in child_runs if child_run.key.startswith('name:')
-    }
+def registry_keys() -> list[str]:
+    """Return the keys of the records in the child run registry of the active Actor, in recording order."""
+    return list(Actor._child_run_registry._get_records())
+
+
+async def named_child_runs() -> dict[str, ChildRunClient]:
+    """Return the clients from `Actor.child_runs()` of the runs started with a run name, by that name."""
+    child_runs = await Actor.child_runs()
+    keyed_child_runs = zip(registry_keys(), child_runs, strict=True)
+    return {key.removeprefix('name:'): client for key, client in keyed_child_runs if key.startswith('name:')}
 
 
 @pytest.fixture
@@ -166,15 +171,17 @@ async def test_unnamed_run_is_recorded_under_its_run_id(
 async def test_unnamed_runs_with_the_same_request_are_separate(
     apify_client_async_patcher: ApifyClientAsyncPatcher,
 ) -> None:
-    """Two starts without a name start two runs, both listed in `Actor.child_runs` in the order they were started."""
+    """Two starts without a name start two runs, both listed in `Actor.child_runs()` in the order they were started."""
     runs = iter([make_run('first-run', 'READY'), make_run('second-run', 'READY')])
     apify_client_async_patcher.patch('actor', 'start', replacement_method=lambda *_args, **_kwargs: next(runs))
 
     async with Actor:
         await Actor.start('some-actor', {'q': 1})
         await Actor.start('some-actor', {'q': 1})
-        keys = [child_run.key for child_run in Actor.child_runs]
+        run_ids = [client.resource_id for client in await Actor.child_runs()]
+        keys = registry_keys()
 
+    assert run_ids == ['first-run', 'second-run']
     assert keys == ['run:first-run', 'run:second-run']
 
 
@@ -226,11 +233,11 @@ async def test_named_start_replaces_missing_run(
         run = await Actor.start('some-actor', run_name='scrape-eu')
         kvs = await Actor.open_key_value_store()
         stored = await kvs.get_value(CHILD_RUNS_KEY)
-        child_runs = Actor.child_runs
+        child_runs = await named_child_runs()
 
     assert run.id == 'new-run'
     assert stored == stored_registry({'scrape-eu': stored_record('new-run', 'READY')})
-    assert named_child_runs(child_runs)['scrape-eu'].client.resource_id == 'new-run'
+    assert child_runs['scrape-eu'].resource_id == 'new-run'
     [warning] = [record for record in caplog.records if record.levelname == 'WARNING']
     assert 'Child run "name:scrape-eu" no longer exists' in warning.getMessage()
     assert warning.__dict__['run_id'] == 'old-run'
@@ -458,7 +465,7 @@ async def test_init_does_not_read_the_actor_child_runs_key() -> None:
         await kvs.set_value('__ACTOR_CHILD_RUNS', {'scrape-eu': {'runId': 'old-run'}})
 
     async with Actor:
-        child_runs = Actor.child_runs
+        child_runs = await Actor.child_runs()
 
     assert child_runs == []
 
@@ -952,19 +959,19 @@ async def test_named_call_records_finished_status(apify_client_async_patcher: Ap
 
 
 async def test_child_runs_is_empty_without_child_runs() -> None:
-    """`Actor.child_runs` is empty when no child run was started."""
+    """`Actor.child_runs()` is empty when no child run was started."""
     async with Actor:
-        assert Actor.child_runs == []
+        assert await Actor.child_runs() == []
 
 
-def test_child_runs_requires_initialized_actor() -> None:
-    """`Actor.child_runs` raises outside of the Actor context."""
+async def test_child_runs_requires_initialized_actor() -> None:
+    """`Actor.child_runs()` raises outside of the Actor context."""
     with pytest.raises(RuntimeError, match='not active'):
-        _ = Actor.child_runs
+        await Actor.child_runs()
 
 
 async def test_child_runs_includes_runs_recorded_before_init() -> None:
-    """Init loads the runs recorded by an earlier process, so `Actor.child_runs` has an entry for each of them."""
+    """Init loads the runs recorded by an earlier process, so `Actor.child_runs()` has a client for each of them."""
     async with Actor:
         kvs = await Actor.open_key_value_store()
         await kvs.set_value(
@@ -979,48 +986,69 @@ async def test_child_runs_includes_runs_recorded_before_init() -> None:
         )
 
     async with Actor:
-        child_runs = Actor.child_runs
+        child_runs = await Actor.child_runs()
+        keys = registry_keys()
 
-    assert {name: child_run.client.resource_id for name, child_run in named_child_runs(child_runs).items()} == {
-        'scrape-eu': 'eu-run',
-        'scrape-us': 'us-run',
-    }
-    assert named_child_runs(child_runs)['scrape-us'].record.status == 'FAILED'
-    assert [child_run.key for child_run in child_runs] == ['name:scrape-eu', 'name:scrape-us', 'run:other-run']
+    assert [client.resource_id for client in child_runs] == ['eu-run', 'us-run', 'other-run']
+    assert keys == ['name:scrape-eu', 'name:scrape-us', 'run:other-run']
 
 
 async def test_child_runs_includes_run_started_in_this_process(
     apify_client_async_patcher: ApifyClientAsyncPatcher,
 ) -> None:
-    """A run started by a named start shows up in `Actor.child_runs` right away, with its record and a client."""
+    """A run started by a named start shows up in `Actor.child_runs()` right away, with its `abort_with_parent`."""
     apify_client_async_patcher.patch('actor', 'start', return_value=make_run('new-run', 'READY'))
 
     async with Actor:
         await Actor.start('some-actor', run_name='scrape-eu', abort_with_parent=True)
-        child_runs = Actor.child_runs
+        [client] = await Actor.child_runs()
+        records = Actor._child_run_registry._get_records()
 
-    assert named_child_runs(child_runs).keys() == {'scrape-eu'}
-    key, record, client = named_child_runs(child_runs)['scrape-eu']
-    assert key == 'name:scrape-eu'
     assert client.resource_id == 'new-run'
-    assert record == ChildRunRecord(
-        run_id='new-run',
-        status='READY',
-        checksum=checksum_request(actor_id='some-actor'),
-        abort_with_parent=True,
-    )
+    assert client.abort_with_parent is True
+    assert records == {
+        name_key('scrape-eu'): ChildRunRecord(
+            run_id='new-run',
+            status='READY',
+            checksum=checksum_request(actor_id='some-actor'),
+            abort_with_parent=True,
+        )
+    }
 
 
-async def test_child_runs_record_is_read_only(apify_client_async_patcher: ApifyClientAsyncPatcher) -> None:
-    """The record of a child run cannot be changed, so the registry keeps its values."""
+async def test_child_run_client_calls_the_api_for_its_run(apify_client_async_patcher: ApifyClientAsyncPatcher) -> None:
+    """A client from `Actor.child_runs()` is a `RunClientAsync` for the run, with the settings of the API client."""
+    apify_client_async_patcher.patch('actor', 'start', return_value=make_run('new-run', 'READY'))
+    apify_client_async_patcher.patch('run', 'get', return_value=make_run('new-run', 'SUCCEEDED'))
+
+    async with Actor:
+        await Actor.start('some-actor')
+        [client] = await Actor.child_runs()
+        run = await client.get()
+        default_http_client = Actor.apify_client._http_client
+
+    assert isinstance(client, RunClientAsync)
+    assert client._http_client is default_http_client
+    assert run is not None
+    assert run.status == 'SUCCEEDED'
+    [((get_client,), _)] = apify_client_async_patcher.calls['run']['get']
+    assert get_client is client
+    assert client.resource_id == 'new-run'
+
+
+async def test_child_run_client_abort_with_parent_is_read_only(
+    apify_client_async_patcher: ApifyClientAsyncPatcher,
+) -> None:
+    """The `abort_with_parent` property of a client from `Actor.child_runs()` cannot be set."""
     apify_client_async_patcher.patch('actor', 'start', return_value=make_run('new-run', 'READY'))
 
     async with Actor:
-        await Actor.start('some-actor', run_name='scrape-eu')
-        record = named_child_runs(Actor.child_runs)['scrape-eu'].record
-        with pytest.raises(ValidationError, match='frozen'):
-            record.status = 'SUCCEEDED'  # ty: ignore[invalid-assignment]
-        assert named_child_runs(Actor.child_runs)['scrape-eu'].record.status == 'READY'
+        await Actor.start('some-actor')
+        [client] = await Actor.child_runs()
+
+    with pytest.raises(AttributeError):
+        client.abort_with_parent = True  # ty: ignore[invalid-assignment]
+    assert client.abort_with_parent is False
 
 
 async def test_child_runs_uses_client_of_named_start(
@@ -1041,19 +1069,19 @@ async def test_child_runs_uses_client_of_named_start(
     async with Actor:
         await record_child_run('recorded', 'recorded-run')
         await Actor.start('some-actor', run_name='custom', token='custom-token')
-        child_runs = Actor.child_runs
+        child_runs = await named_child_runs()
         default_http_client = Actor.apify_client._http_client
 
     custom_http_client = clients_by_token['custom-token']._http_client
     assert custom_http_client is not default_http_client
-    assert named_child_runs(child_runs)['custom'].client._http_client is custom_http_client
-    assert named_child_runs(child_runs)['recorded'].client._http_client is default_http_client
+    assert child_runs['custom']._http_client is custom_http_client
+    assert child_runs['recorded']._http_client is default_http_client
 
 
 async def test_child_runs_keeps_client_of_name_after_rejected_reuse(
     apify_client_async_patcher: ApifyClientAsyncPatcher,
 ) -> None:
-    """A name reuse rejected for a different input leaves `Actor.child_runs` with the original client."""
+    """A name reuse rejected for a different input leaves `Actor.child_runs()` with the original client."""
     apify_client_async_patcher.patch('actor', 'start', return_value=make_run('new-run', 'READY'))
     apify_client_async_patcher.patch('run', 'get', return_value=make_run('new-run', 'RUNNING'))
 
@@ -1061,16 +1089,16 @@ async def test_child_runs_keeps_client_of_name_after_rejected_reuse(
         await Actor.start('some-actor', {'since': '2025-01-01'}, run_name='scrape-eu')
         with pytest.raises(ValueError, match='already used for a different Actor, task, input or run options'):
             await Actor.start('some-actor', {'since': '2026-01-01'}, run_name='scrape-eu', token='other-token')
-        child_runs = Actor.child_runs
+        child_runs = await named_child_runs()
         default_http_client = Actor.apify_client._http_client
 
-    assert named_child_runs(child_runs)['scrape-eu'].client._http_client is default_http_client
+    assert child_runs['scrape-eu']._http_client is default_http_client
 
 
 async def test_child_runs_keeps_client_of_name_after_failed_lookup(
     apify_client_async_patcher: ApifyClientAsyncPatcher,
 ) -> None:
-    """A named start whose lookup of the recorded run fails leaves `Actor.child_runs` with the original client."""
+    """A named start whose lookup of the recorded run fails leaves `Actor.child_runs()` with the original client."""
     apify_client_async_patcher.patch('actor', 'start', return_value=make_run('new-run', 'READY'))
     apify_client_async_patcher.patch('run', 'get', replacement_method=Mock(side_effect=RuntimeError('forbidden')))
 
@@ -1078,10 +1106,10 @@ async def test_child_runs_keeps_client_of_name_after_failed_lookup(
         await Actor.start('some-actor', run_name='scrape-eu')
         with pytest.raises(RuntimeError, match='forbidden'):
             await Actor.start('some-actor', run_name='scrape-eu', token='other-token')
-        child_runs = Actor.child_runs
+        child_runs = await named_child_runs()
         default_http_client = Actor.apify_client._http_client
 
-    assert named_child_runs(child_runs)['scrape-eu'].client._http_client is default_http_client
+    assert child_runs['scrape-eu']._http_client is default_http_client
 
 
 @pytest.mark.parametrize(
@@ -1503,10 +1531,10 @@ async def test_unnamed_start_does_not_warn_experimental(apify_client_async_patch
 
 
 async def test_child_runs_warns_experimental() -> None:
-    """Accessing `Actor.child_runs` warns that named child runs are experimental, pointing at the caller."""
+    """Calling `Actor.child_runs()` warns that child run features are experimental, pointing at the caller."""
     async with Actor:
         with pytest.warns(UserWarning, match='experimental') as warnings:
-            _ = Actor.child_runs
+            await Actor.child_runs()
 
     # Only the user warnings count: a `ResourceWarning` from an object of an earlier test can be collected here.
     assert [warning.filename for warning in warnings if issubclass(warning.category, UserWarning)] == [__file__]
@@ -1617,14 +1645,14 @@ async def test_tracking_off_rejects_child_run_options(
 
 
 async def test_tracking_off_child_runs_raises() -> None:
-    """With child run tracking off, `Actor.child_runs` raises a `RuntimeError`."""
+    """With child run tracking off, `Actor.child_runs()` raises a `RuntimeError`."""
     async with Actor(child_run_tracker=None):
         with pytest.raises(RuntimeError, match='child run tracking is turned off'):
-            _ = Actor.child_runs
+            await Actor.child_runs()
 
 
 async def test_custom_tracker_stores_and_lists_records(apify_client_async_patcher: ApifyClientAsyncPatcher) -> None:
-    """A custom tracker gets every record to store, and its listed records are the ones `Actor.child_runs` shows."""
+    """A custom tracker gets every record to store, and its listed records are the ones `Actor.child_runs()` shows."""
     recorded = ChildRunRecord(run_id='old-run', status='SUCCEEDED')
     tracker = AsyncMock(spec=ChildRunTracker)
     tracker.list_runs.return_value = {'run:old-run': recorded}
@@ -1632,7 +1660,7 @@ async def test_custom_tracker_stores_and_lists_records(apify_client_async_patche
 
     async with Actor(child_run_tracker=tracker):
         await Actor.start('some-actor')
-        keys = [child_run.key for child_run in Actor.child_runs]
+        keys = registry_keys()
         kvs = await Actor.open_key_value_store()
         stored = await kvs.get_value(CHILD_RUNS_KEY)
 
@@ -1664,7 +1692,7 @@ async def test_key_value_store_tracker_keeps_registry_under_given_key_and_store(
         default_stored = await (await Actor.open_key_value_store()).get_value(CHILD_RUNS_KEY)
 
     async with Actor(child_run_tracker=KeyValueStoreChildRunTracker(**tracker_kwargs)):
-        keys = [child_run.key for child_run in Actor.child_runs]
+        keys = registry_keys()
 
     assert stored == {'runs': {'run:new-run': {'runId': 'new-run', 'status': 'READY', 'abortWithParent': False}}}
     assert default_stored is None
@@ -1721,7 +1749,7 @@ async def test_registry_keeps_unknown_kinds_fields_and_members(
         await kvs.set_value(CHILD_RUNS_KEY, {'runs': {'future:x': unknown_record}, 'version': 2})
 
     async with Actor:
-        keys = [child_run.key for child_run in Actor.child_runs]
+        keys = registry_keys()
         await Actor.start('some-actor')
         kvs = await Actor.open_key_value_store()
         stored = await kvs.get_value(CHILD_RUNS_KEY)
@@ -1747,7 +1775,7 @@ async def test_failed_registry_store_does_not_fail_the_start(
 
     async with Actor(child_run_tracker=tracker):
         run = await Actor.start('some-actor')
-        keys = [child_run.key for child_run in Actor.child_runs]
+        keys = registry_keys()
 
     assert run.id == 'new-run'
     assert keys == ['run:new-run']

@@ -35,9 +35,8 @@ async def test_named_child_run_is_reattached_after_reboot(
                 await Actor.reboot()
                 return
 
-            child_runs = Actor.child_runs
-            assert [child_run.key for child_run in child_runs] == ['name:child'], f'child_runs={child_runs}'
-            assert child_runs[0].client.resource_id == child_run_id, f'child_runs={child_runs}'
+            run_ids = [client.resource_id for client in await Actor.child_runs()]
+            assert run_ids == [child_run_id], f'run_ids={run_ids}, child_run_id={child_run_id}'
 
             run = await Actor.call(actor_id=actor_id, run_input={'is_child': True}, run_name='child')
             assert run is not None, 'run is None'
