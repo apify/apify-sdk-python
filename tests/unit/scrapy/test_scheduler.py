@@ -222,6 +222,7 @@ def test_next_request_skips_request_that_fails_to_convert(
     # The malformed request is skipped instead of crashing the whole run.
     assert result is None
     assert 'skipping it' in caplog.text
+    assert 'this is not a correctly encoded Scrapy request' not in caplog.text
 
     # Even though conversion failed, the unrecoverable entry is still marked as handled (consumed), so
     # the queue does not keep handing it back forever.
@@ -422,6 +423,9 @@ def test_close_reclaims_the_other_requests_after_a_failed_reclaim(
     assert rq.reclaim_request.call_count == 2
     errors = [record for record in caplog.records if record.levelno >= logging.ERROR]
     assert len(errors) == 1
+    assert errors[0].getMessage() == (
+        f'Failed to reclaim the request {APIFY_REQUESTS[0].unique_key} in the request queue.'
+    )
 
 
 def test_close_reaches_the_rq_in_one_round_trip_per_operation(
@@ -470,6 +474,9 @@ def test_a_failed_mark_keeps_the_request_tracked(
     assert scheduler._requests_in_flight
     errors = [record for record in caplog.records if record.levelno >= logging.ERROR]
     assert len(errors) == 1
+    assert errors[0].getMessage() == (
+        f'Failed to mark the request {APIFY_REQUESTS[0].unique_key} as handled in the request queue.'
+    )
 
 
 def test_a_mark_that_fails_after_being_fired_off_is_retried(

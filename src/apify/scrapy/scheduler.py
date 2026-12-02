@@ -193,7 +193,7 @@ class ApifyScheduler(BaseScheduler):
                         if outcome is not None:
                             logger.error(
                                 'Failed to reclaim the request %s in the request queue.',
-                                apify_request,
+                                apify_request.unique_key,
                                 exc_info=outcome,
                             )
 
@@ -311,7 +311,7 @@ class ApifyScheduler(BaseScheduler):
             scrapy_request = to_scrapy_request(apify_request, spider=self.spider)
         except Exception as exc:
             logger.warning(
-                'Failed to convert Apify request %s to a Scrapy request; skipping it: %s', apify_request, exc
+                'Failed to convert Apify request %s to a Scrapy request; skipping it: %s', apify_request.unique_key, exc
             )
             try:
                 self._async_thread.run_coro(self._rq.mark_request_as_handled(apify_request))
@@ -505,7 +505,7 @@ class ApifyScheduler(BaseScheduler):
             if outcome is not None:
                 logger.error(
                     'Failed to mark the request %s as handled in the request queue.',
-                    apify_request,
+                    apify_request.unique_key,
                     exc_info=outcome,
                 )
                 failed.append((apify_request, scrapy_request))
