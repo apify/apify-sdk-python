@@ -40,7 +40,6 @@ from apify._charging import (
 from apify._child_runs import (
     TERMINAL_RUN_STATUSES,
     ChildRunRegistry,
-    KeyValueStoreChildRunTracker,
     checksum_request,
     checksum_run_options,
     implicit_key,
@@ -77,7 +76,7 @@ if TYPE_CHECKING:
     from crawlee._types import JsonSerializable
     from crawlee.proxy_configuration import _NewUrlFunction
 
-    from apify._child_runs import ChildRunClient, ChildRunTracker
+    from apify._child_runs import ChildRunClient
     from apify._webhook import Webhook
 
 MainReturnType = TypeVar('MainReturnType')
@@ -87,8 +86,8 @@ _ensure_context = ensure_context('_active')
 
 def _warn_child_runs_experimental() -> None:
     warnings.warn(
-        'Child run features (`run_name`, `abort_with_parent`, `Actor.child_runs()` and `child_run_tracker`) are '
-        'experimental. Their behavior and interface may change in future versions.',
+        'Child run features (`run_name`, `abort_with_parent` and `Actor.child_runs()`) are experimental. Their '
+        'behavior and interface may change in future versions.',
         UserWarning,
         # This helper, the SDK method, and its `ensure_context` wrapper sit between the warning and the caller.
         stacklevel=4,
@@ -159,7 +158,7 @@ class _ActorType:
         status_message: str | None = None,
         event_listeners_timeout: timedelta | None = EVENT_LISTENERS_TIMEOUT,
         cleanup_timeout: timedelta = timedelta(seconds=30),
-        child_run_tracker: ChildRunTracker | Literal['default'] | None = 'default',
+        track_child_runs: bool = True,
         disable_excessive_child_run_warning: bool = False,
     ) -> None:
         """Initialize a new instance.
@@ -173,12 +172,11 @@ class _ActorType:
             status_message: Final status message to display upon Actor termination.
             event_listeners_timeout: Maximum time to wait for Actor event listeners to complete before exiting.
             cleanup_timeout: Maximum time to wait for cleanup tasks to finish.
-            child_run_tracker: Storage of the child run registry, which records every run started by `Actor.start`,
-                `Actor.call`, `Actor.start_task` and `Actor.call_task`. `default` keeps it in the default key-value
-                store, `KeyValueStoreChildRunTracker` with a `key`, `id`, `name` or `alias` keeps it under another key
-                or in another key-value store, and a custom `ChildRunTracker` can keep it elsewhere. `None` turns child
-                run tracking off, with `Actor.child_runs()`, `run_name` and `abort_with_parent`. Child run tracking is
-                experimental, so its behavior and interface may change in future versions.
+            track_child_runs: Whether to record every run started by `Actor.start`, `Actor.call`, `Actor.start_task`
+                and `Actor.call_task` in the child run registry, which is kept in the default key-value store under the
+                `APIFY_ACTOR_CHILD_RUNS` key. `False` turns off `Actor.child_runs()`, `run_name` and
+                `abort_with_parent` too. Child run tracking is experimental, so its behavior and interface may change
+                in future versions.
             disable_excessive_child_run_warning: Whether to mute the warning logged once the child run registry holds
                 many records.
         """
@@ -200,12 +198,8 @@ class _ActorType:
         # Keep track of all used state stores to persist their values on exit
         self._use_state_stores: set[str | None] = set()
 
-        if child_run_tracker == 'default':
-            child_run_tracker = KeyValueStoreChildRunTracker()
-        elif child_run_tracker is not None:
-            _warn_child_runs_experimental()
         self._child_run_registry = ChildRunRegistry(
-            child_run_tracker, warn_on_excessive_runs=not disable_excessive_child_run_warning
+            enabled=track_child_runs, warn_on_excessive_runs=not disable_excessive_child_run_warning
         )
 
         self._runs_with_redirected_log: set[str | None] = set()
@@ -263,7 +257,7 @@ class _ActorType:
         if self.configuration.auto_memoize_child_runs and not self._child_run_registry.is_enabled:
             raise ValueError(
                 '`Configuration.auto_memoize_child_runs` needs child run tracking, which is turned off with '
-                '`child_run_tracker=None`.'
+                '`track_child_runs=False`.'
             )
 
         # Update the global Actor proxy to refer to this instance.
@@ -441,7 +435,7 @@ class _ActorType:
         event_listeners_timeout: timedelta | None = EVENT_LISTENERS_TIMEOUT,
         status_message: str | None = None,
         cleanup_timeout: timedelta = timedelta(seconds=30),
-        child_run_tracker: ChildRunTracker | Literal['default'] | None = 'default',
+        track_child_runs: bool = True,
         disable_excessive_child_run_warning: bool = False,
     ) -> Self:
         """Make a new Actor instance with a non-default configuration.
@@ -456,7 +450,7 @@ class _ActorType:
             event_listeners_timeout=event_listeners_timeout,
             status_message=status_message,
             cleanup_timeout=cleanup_timeout,
-            child_run_tracker=child_run_tracker,
+            track_child_runs=track_child_runs,
             disable_excessive_child_run_warning=disable_excessive_child_run_warning,
         )
 
@@ -509,7 +503,7 @@ class _ActorType:
         stored, so a run recorded by an earlier process has the default client.
 
         Raises:
-            RuntimeError: If child run tracking is turned off with `child_run_tracker=None`.
+            RuntimeError: If child run tracking is turned off with `track_child_runs=False`.
 
         Warning:
             This is an experimental feature. The behavior and interface may change in future versions.
@@ -1481,7 +1475,7 @@ class _ActorType:
         if not self._child_run_registry.is_enabled and (run_name is not None or abort_with_parent):
             raise ValueError(
                 '`run_name` and `abort_with_parent` need child run tracking, which is turned off with '
-                '`child_run_tracker=None`.'
+                '`track_child_runs=False`.'
             )
         if abort_with_parent and token is not None:
             # Tokens are not stored, so a later process of this Actor run could not abort the run.

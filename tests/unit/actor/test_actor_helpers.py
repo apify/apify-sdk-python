@@ -731,7 +731,7 @@ async def test_actor_start_and_call_skipped_when_no_inherited_time_remains(
     apify_client_async_patcher.patch('actor', 'start', return_value=fake_actor_run)
 
     # Child run tracking would write to the platform storage once the Actor pretends to be at home.
-    async with Actor(child_run_tracker=None):
+    async with Actor(track_child_runs=False):
         Actor.configuration.is_at_home = True
         Actor.configuration.timeout_at = datetime.now(tz=UTC) - timedelta(minutes=5)
         await getattr(Actor, method_name)('some-actor-id', timeout='inherit')
@@ -758,7 +758,7 @@ async def test_actor_task_methods_skipped_when_no_inherited_time_remains(
     apify_client_async_patcher.patch('task', client_method, return_value=fake_actor_run)
 
     # Child run tracking would write to the platform storage once the Actor pretends to be at home.
-    async with Actor(child_run_tracker=None):
+    async with Actor(track_child_runs=False):
         Actor.configuration.is_at_home = True
         Actor.configuration.timeout_at = datetime.now(tz=UTC) - timedelta(minutes=5)
         await getattr(Actor, actor_method_name)('some-task-id', timeout='inherit')
