@@ -14,6 +14,7 @@ All notable changes to this project will be documented in this file.
 
 - Log the exact event price in the local charging log ([#1281](https://github.com/apify/apify-sdk-python/pull/1281)) ([06a4e2c](https://github.com/apify/apify-sdk-python/commit/06a4e2c493143ee4cb1f0e95bc01917dab449290)) by [@vdusek](https://github.com/vdusek)
 - Avoid a Scrapy 2.20 deprecation warning in `ApifyScheduler` ([#1293](https://github.com/apify/apify-sdk-python/pull/1293)) ([bd447a0](https://github.com/apify/apify-sdk-python/commit/bd447a02b999e17333bd85513061bc3a69037bda)) by [@vdusek](https://github.com/vdusek), closes [#1289](https://github.com/apify/apify-sdk-python/issues/1289)
+- **scrapy:** Stop stored requests from nesting on each retry ([#1302](https://github.com/apify/apify-sdk-python/pull/1302)) ([baa2a1a](https://github.com/apify/apify-sdk-python/commit/baa2a1a0f52564982f69b96aa673c39ea7c79f73)) by [@B4nan](https://github.com/B4nan)
 
 <!-- git-cliff-unreleased-end -->
 
