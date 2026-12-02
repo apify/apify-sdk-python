@@ -24,8 +24,6 @@ from apify._child_runs import (
     ChildRunClient,
     ChildRunRecord,
     ChildRunRegistry,
-    ChildRunTracker,
-    KeyValueStoreChildRunTracker,
     checksum_request,
     checksum_run_options,
     name_key,
@@ -1284,7 +1282,7 @@ async def test_child_run_is_aborted_with_the_client_it_was_started_with() -> Non
     child_client.run.return_value.abort = AsyncMock(return_value=make_run('new-run', 'ABORTING'))
 
     async with Actor:
-        registry = ChildRunRegistry(KeyValueStoreChildRunTracker())
+        registry = ChildRunRegistry()
         await registry.load()
         await registry.find_or_start(
             name_key('scrape-eu'),
@@ -1311,7 +1309,7 @@ async def test_rejected_named_start_keeps_the_client_used_to_abort() -> None:
         kvs = await Actor.open_key_value_store()
         record = stored_record('old-run', 'RUNNING', abort_with_parent=True)
         await kvs.set_value(CHILD_RUNS_KEY, stored_registry({'scrape-eu': record}))
-        registry = ChildRunRegistry(KeyValueStoreChildRunTracker())
+        registry = ChildRunRegistry()
         await registry.load()
         with pytest.raises(ValueError, match='already used for a different Actor, task, input or run options'):
             await registry.find_or_start(
@@ -1339,7 +1337,7 @@ async def test_aborting_waits_for_a_named_start_in_flight() -> None:
         return make_run('new-run', 'READY')
 
     async with Actor:
-        registry = ChildRunRegistry(KeyValueStoreChildRunTracker())
+        registry = ChildRunRegistry()
         await registry.load()
         start_task = asyncio.create_task(
             registry.find_or_start(
@@ -1376,7 +1374,7 @@ async def test_named_start_queued_behind_a_start_in_flight_returns_its_run_once_
     queued_start_run = AsyncMock()
 
     async with Actor:
-        registry = ChildRunRegistry(KeyValueStoreChildRunTracker())
+        registry = ChildRunRegistry()
         await registry.load()
         key = name_key('scrape-eu')
         options: dict[str, Any] = {'checksum': 'checksum', 'client': client, 'abort_with_parent': True}
@@ -1553,7 +1551,7 @@ async def test_aborting_event_before_the_registry_is_loaded_waits_for_it() -> No
         kvs = await Actor.open_key_value_store()
         record = stored_record('old-run', 'RUNNING', abort_with_parent=True)
         await kvs.set_value(CHILD_RUNS_KEY, stored_registry({'scrape-eu': record}))
-        registry = ChildRunRegistry(KeyValueStoreChildRunTracker())
+        registry = ChildRunRegistry()
         abort_task = asyncio.create_task(registry.abort_runs_with_parent(client))
         await asyncio.sleep(0.05)
         assert not abort_task.done()
@@ -1589,7 +1587,7 @@ async def test_failed_load_releases_an_abort_of_child_runs_that_waits_for_it() -
     async with Actor:
         kvs = await Actor.open_key_value_store()
         await kvs.set_value(CHILD_RUNS_KEY, stored_registry({'scrape-eu': {'runId': 'old-run'}}))
-        registry = ChildRunRegistry(KeyValueStoreChildRunTracker())
+        registry = ChildRunRegistry()
         abort_task = asyncio.create_task(registry.abort_runs_with_parent(client))
         await asyncio.sleep(0)
         with pytest.raises(ValueError, match=CHILD_RUNS_KEY):
@@ -1604,7 +1602,7 @@ async def test_abort_of_child_runs_stops_waiting_for_a_load_that_never_happens()
     client = Mock()
 
     async with Actor:
-        registry = ChildRunRegistry(KeyValueStoreChildRunTracker())
+        registry = ChildRunRegistry()
         abort_task = asyncio.create_task(registry.abort_runs_with_parent(client))
         await asyncio.sleep(0)
         registry.stop_waiting_for_load()
@@ -1616,10 +1614,10 @@ async def test_abort_of_child_runs_stops_waiting_for_a_load_that_never_happens()
 async def test_tracking_off_starts_runs_without_recording_them(
     apify_client_async_patcher: ApifyClientAsyncPatcher,
 ) -> None:
-    """With `child_run_tracker=None`, a start neither reads nor writes the registry."""
+    """With `track_child_runs=False`, a start neither reads nor writes the registry."""
     apify_client_async_patcher.patch('actor', 'start', return_value=make_run('new-run', 'READY'))
 
-    async with Actor(child_run_tracker=None):
+    async with Actor(track_child_runs=False):
         run = await Actor.start('some-actor')
         kvs = await Actor.open_key_value_store()
         stored = await kvs.get_value(CHILD_RUNS_KEY)
@@ -1641,7 +1639,7 @@ async def test_tracking_off_rejects_child_run_options(
     """With child run tracking off, `run_name` and `abort_with_parent` raise a `ValueError` and start no run."""
     apify_client_async_patcher.patch('actor', 'start', return_value=make_run('new-run', 'READY'))
 
-    async with Actor(child_run_tracker=None):
+    async with Actor(track_child_runs=False):
         with pytest.raises(ValueError, match='child run tracking'):
             await Actor.start('some-actor', **kwargs)
 
@@ -1650,67 +1648,9 @@ async def test_tracking_off_rejects_child_run_options(
 
 async def test_tracking_off_child_runs_raises() -> None:
     """With child run tracking off, `Actor.child_runs()` raises a `RuntimeError`."""
-    async with Actor(child_run_tracker=None):
+    async with Actor(track_child_runs=False):
         with pytest.raises(RuntimeError, match='child run tracking is turned off'):
             await Actor.child_runs()
-
-
-async def test_custom_tracker_stores_and_lists_records(apify_client_async_patcher: ApifyClientAsyncPatcher) -> None:
-    """A custom tracker gets every record to store, and its listed records are the ones `Actor.child_runs()` shows."""
-    recorded = ChildRunRecord(run_id='old-run', status='SUCCEEDED')
-    tracker = AsyncMock(spec=ChildRunTracker)
-    tracker.list_runs.return_value = {'run:old-run': recorded}
-    apify_client_async_patcher.patch('actor', 'start', return_value=make_run('new-run', 'READY'))
-
-    async with Actor(child_run_tracker=tracker):
-        await Actor.start('some-actor')
-        keys = registry_keys()
-        kvs = await Actor.open_key_value_store()
-        stored = await kvs.get_value(CHILD_RUNS_KEY)
-
-    assert keys == ['run:old-run', 'run:new-run']
-    tracker.store_run.assert_awaited_once_with('run:new-run', ChildRunRecord(run_id='new-run', status='READY'))
-    assert stored is None
-
-
-@pytest.mark.parametrize(
-    ('tracker_kwargs', 'store_kwargs', 'key'),
-    [
-        pytest.param({'key': 'MY_CHILD_RUNS'}, {}, 'MY_CHILD_RUNS', id='custom key'),
-        pytest.param({'alias': 'child-runs'}, {'alias': 'child-runs'}, CHILD_RUNS_KEY, id='aliased store'),
-        pytest.param({'name': 'child-runs'}, {'name': 'child-runs'}, CHILD_RUNS_KEY, id='named store'),
-    ],
-)
-async def test_key_value_store_tracker_keeps_registry_under_given_key_and_store(
-    apify_client_async_patcher: ApifyClientAsyncPatcher,
-    tracker_kwargs: dict[str, Any],
-    store_kwargs: dict[str, Any],
-    key: str,
-) -> None:
-    """`KeyValueStoreChildRunTracker` stores the registry under its key and store, and a later process lists it."""
-    apify_client_async_patcher.patch('actor', 'start', return_value=make_run('new-run', 'READY'))
-
-    async with Actor(child_run_tracker=KeyValueStoreChildRunTracker(**tracker_kwargs)):
-        await Actor.start('some-actor')
-        stored = await (await Actor.open_key_value_store(**store_kwargs)).get_value(key)
-        default_stored = await (await Actor.open_key_value_store()).get_value(CHILD_RUNS_KEY)
-
-    async with Actor(child_run_tracker=KeyValueStoreChildRunTracker(**tracker_kwargs)):
-        keys = registry_keys()
-
-    assert stored == {'runs': {'run:new-run': {'runId': 'new-run', 'status': 'READY', 'abortWithParent': False}}}
-    assert default_stored is None
-    assert keys == ['run:new-run']
-
-
-async def test_key_value_store_tracker_rejects_malformed_registry_naming_its_key() -> None:
-    """A malformed registry under a custom key makes init raise a `ValueError` that names the key."""
-    async with Actor:
-        kvs = await Actor.open_key_value_store()
-        await kvs.set_value('MY_CHILD_RUNS', [])
-
-    with pytest.raises(ValueError, match='MY_CHILD_RUNS'):
-        await Actor(child_run_tracker=KeyValueStoreChildRunTracker(key='MY_CHILD_RUNS')).init()
 
 
 @pytest.mark.parametrize(
@@ -1851,7 +1791,7 @@ async def test_auto_memoize_without_tracking_fails_init(monkeypatch: pytest.Monk
     monkeypatch.setenv('APIFY_AUTO_MEMOIZE_CHILD_RUNS', 'true')
 
     with pytest.raises(ValueError, match='auto_memoize_child_runs'):
-        await Actor(child_run_tracker=None).init()
+        await Actor(track_child_runs=False).init()
 
 
 async def test_unnamed_run_with_abort_with_parent_is_aborted_on_aborting(
@@ -2127,7 +2067,7 @@ async def test_wait_for_starts_in_flight_covers_a_start_sent_right_after_another
         return make_run('second-run', 'READY')
 
     async with Actor:
-        registry = ChildRunRegistry(KeyValueStoreChildRunTracker())
+        registry = ChildRunRegistry()
         await registry.load()
 
         async def start_both() -> None:
@@ -2153,7 +2093,7 @@ async def test_failed_start_does_not_count_as_a_start_in_flight() -> None:
     client = Mock()
 
     async with Actor:
-        registry = ChildRunRegistry(KeyValueStoreChildRunTracker())
+        registry = ChildRunRegistry()
         await registry.load()
         with pytest.raises(RuntimeError, match='start failed'):
             await registry.find_or_start(
@@ -2171,7 +2111,7 @@ async def test_paused_starts_send_no_request_until_they_are_resumed() -> None:
     start_run = AsyncMock(return_value=make_run('new-run', 'READY'))
 
     async with Actor:
-        registry = ChildRunRegistry(KeyValueStoreChildRunTracker())
+        registry = ChildRunRegistry()
         await registry.load()
         registry.pause_starts()
         start = asyncio.create_task(
@@ -2442,7 +2382,7 @@ def test_concurrency_limit_rejects_invalid_value(value: Any) -> None:
 def test_concurrency_limit_needs_tracking() -> None:
     """`max_concurrent_child_runs` with child run tracking off raises a `ValueError`."""
     with pytest.raises(ValueError, match='needs child run tracking'):
-        Actor(child_run_tracker=None, max_concurrent_child_runs=2)
+        Actor(track_child_runs=False, max_concurrent_child_runs=2)
 
 
 async def test_inherited_timeout_is_resolved_when_the_start_request_goes_out(
@@ -2467,15 +2407,16 @@ async def test_inherited_timeout_is_resolved_when_the_start_request_goes_out(
 
 
 async def test_failed_registry_store_does_not_fail_the_start(
-    apify_client_async_patcher: ApifyClientAsyncPatcher, caplog: pytest.LogCaptureFixture
+    apify_client_async_patcher: ApifyClientAsyncPatcher,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A start whose record the tracker fails to store returns the started run and logs the failure."""
-    tracker = AsyncMock(spec=ChildRunTracker)
-    tracker.list_runs.return_value = {}
-    tracker.store_run.side_effect = RuntimeError('storage is down')
+    """A start whose record the key-value store fails to store returns the started run and logs the failure."""
     apify_client_async_patcher.patch('actor', 'start', return_value=make_run('new-run', 'READY'))
 
-    async with Actor(child_run_tracker=tracker):
+    async with Actor:
+        kvs = await Actor.open_key_value_store()
+        monkeypatch.setattr(kvs, 'set_value', AsyncMock(side_effect=RuntimeError('storage is down')))
         run = await Actor.start('some-actor')
         keys = registry_keys()
 
@@ -2485,18 +2426,18 @@ async def test_failed_registry_store_does_not_fail_the_start(
 
 
 async def test_next_change_stores_the_record_of_a_failed_store_again(
-    apify_client_async_patcher: ApifyClientAsyncPatcher,
+    apify_client_async_patcher: ApifyClientAsyncPatcher, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """After a failed store, the next change stores the failed record first, then its own record."""
-    tracker = AsyncMock(spec=ChildRunTracker)
-    tracker.list_runs.return_value = {}
-    tracker.store_run.side_effect = [RuntimeError('storage is down'), None, None]
+    """After a failed store, the next change stores the registry with the record of the failed store."""
+    set_value = AsyncMock(side_effect=[RuntimeError('storage is down'), None])
     runs = iter([make_run('first-run', 'READY'), make_run('second-run', 'READY')])
     apify_client_async_patcher.patch('actor', 'start', replacement_method=lambda *_args, **_kwargs: next(runs))
 
-    async with Actor(child_run_tracker=tracker):
+    async with Actor:
+        kvs = await Actor.open_key_value_store()
+        monkeypatch.setattr(kvs, 'set_value', set_value)
         await Actor.start('some-actor')
         await Actor.start('some-actor')
 
-    stored_keys = [call.args[0] for call in tracker.store_run.await_args_list]
-    assert stored_keys == ['run:first-run', 'run:first-run', 'run:second-run']
+    stored_keys = [list(call.args[1]['runs']) for call in set_value.await_args_list]
+    assert stored_keys == [['run:first-run'], ['run:first-run', 'run:second-run']]
