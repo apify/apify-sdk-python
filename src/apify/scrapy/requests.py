@@ -121,11 +121,14 @@ def to_apify_request(scrapy_request: ScrapyRequest, spider: Spider) -> ApifyRequ
             if scrapy_request.meta.get('apify_request_fingerprint', fingerprint) == fingerprint:
                 request_kwargs['unique_key'] = unique_key
 
-        # Serialize the Scrapy request now, before `Request.from_url()` runs below. `from_url()` mutates the
-        # `user_data` dict it receives in place (it injects a live `CrawleeRequestData` under `__crawlee`), and that
-        # dict can be the spider's own `meta['userData']`. Capturing `to_dict()` first keeps the stored blob free of
-        # those injected internals, and copying `user_data` below leaves the spider's request untouched.
+        # The stored request leaves out `meta['userData']`, since `to_scrapy_request` restores it from the Apify
+        # request's `user_data`. That `user_data` holds the stored request itself, so storing it again would nest
+        # every previous payload and grow the size on each hop. `meta` is the spider's own dict, so the stored copy
+        # gets a new one.
         scrapy_request_dict = scrapy_request.to_dict(spider=spider)
+        stored_meta = dict(scrapy_request_dict['meta'])
+        stored_meta.pop('userData', None)
+        scrapy_request_dict['meta'] = stored_meta
 
         user_data = scrapy_request.meta.get('userData', {})
 
