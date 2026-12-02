@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from abc import ABC, abstractmethod
 from logging import getLogger
 from typing import TYPE_CHECKING, Any
 from weakref import WeakValueDictionary
@@ -29,7 +28,7 @@ if TYPE_CHECKING:
 logger = getLogger(__name__)
 
 CHILD_RUNS_KEY = 'APIFY_ACTOR_CHILD_RUNS'
-"""Default key of the record that holds the child run registry."""
+"""Key of the record in the default key-value store that holds the child run registry."""
 
 _ABORTED_STATUSES = frozenset({'ABORTING', 'ABORTED'})
 
@@ -101,35 +100,6 @@ class ChildRunClient(RunClientAsync):
         return self._abort_with_parent
 
 
-@docs_group('Actor')
-class ChildRunTracker(ABC):
-    """Storage of the child run registry of an Actor run.
-
-    The Actor reads the records once, when it starts, and stores a record every time it changes. The default tracker
-    keeps the registry in the default key-value store under the `APIFY_ACTOR_CHILD_RUNS` key. A custom tracker, passed
-    as `Actor(child_run_tracker=...)`, can store the records elsewhere or encrypt them.
-    """
-
-    @abstractmethod
-    async def list_runs(self) -> dict[str, ChildRunRecord]:
-        """Return the stored records by their key, in the order in which they were first stored.
-
-        Raises:
-            ValueError: If the stored registry is malformed.
-        """
-
-    @abstractmethod
-    async def store_run(self, key: str, record: ChildRunRecord) -> None:
-        """Store `record` under `key`, replacing the record stored under it.
-
-        An exception is logged, and the Actor stores the record again with the next change.
-
-        Args:
-            key: Key of the record, such as `run:<run ID>` or `name:<run name>`.
-            record: The record to store.
-        """
-
-
 class _StoredRegistry(BaseModel):
     """The child run registry as stored in a key-value store.
 
@@ -141,63 +111,11 @@ class _StoredRegistry(BaseModel):
     runs: dict[str, ChildRunRecord] = Field(default_factory=dict)
 
 
-@docs_group('Actor')
-class KeyValueStoreChildRunTracker(ChildRunTracker):
-    """Child run tracker that keeps the registry as one record in a key-value store of the Actor run.
+async def _open_default_key_value_store() -> KeyValueStore:
+    # The Actor module imports this one.
+    from apify import Actor  # noqa: PLC0415
 
-    Without arguments, it is the default tracker: the registry is in the default key-value store under the
-    `APIFY_ACTOR_CHILD_RUNS` key. Pass `key` to use a different record, and `id`, `name` or `alias` to use another
-    key-value store, e.g. `Actor(child_run_tracker=KeyValueStoreChildRunTracker(alias='child-runs'))`. The store is
-    opened with `Actor.open_key_value_store` when the Actor starts. A registry in a named store outlives the Actor run,
-    so a store with a `name` must not be shared by two Actor runs.
-    """
-
-    def __init__(
-        self,
-        *,
-        key: str = CHILD_RUNS_KEY,
-        id: str | None = None,
-        name: str | None = None,
-        alias: str | None = None,
-    ) -> None:
-        """Initialize a new instance.
-
-        Args:
-            key: Key of the record that holds the registry.
-            id: ID of the key-value store. Mutually exclusive with `name` and `alias`.
-            name: Name of the key-value store. Mutually exclusive with `id` and `alias`.
-            alias: Alias of the key-value store, which is unnamed and scoped to the Actor run. Mutually exclusive with
-                `id` and `name`.
-        """
-        self._key = key
-        self._id = id
-        self._name = name
-        self._alias = alias
-        self._stored = _StoredRegistry()
-
-    async def list_runs(self) -> dict[str, ChildRunRecord]:
-        key_value_store = await self._open_key_value_store()
-        stored = await key_value_store.get_value(self._key)
-        try:
-            self._stored = _StoredRegistry.model_validate({} if stored is None else stored)
-        except ValidationError as exc:
-            raise ValueError(
-                f'The child run registry under the "{self._key}" key in the key-value store is malformed.'
-            ) from exc
-        return dict(self._stored.runs)
-
-    async def store_run(self, key: str, record: ChildRunRecord) -> None:
-        self._stored.runs[key] = record
-        key_value_store = await self._open_key_value_store()
-        await key_value_store.set_value(
-            self._key, self._stored.model_dump(mode='json', by_alias=True, exclude_none=True)
-        )
-
-    async def _open_key_value_store(self) -> KeyValueStore:
-        # The Actor module imports this one.
-        from apify import Actor  # noqa: PLC0415
-
-        return await Actor.open_key_value_store(id=self._id, name=self._name, alias=self._alias)
+    return await Actor.open_key_value_store()
 
 
 def _canonical_number(value: float) -> str:
@@ -354,39 +272,40 @@ async def _get_recorded_run(run_client: RunClientAsync) -> Run | None:
 class ChildRunRegistry:
     """Records every child run of this Actor run, so that a migration, reboot, or resurrection of it keeps them.
 
-    Every change is stored by the tracker right away. A failed store is logged, and the next change stores the record
-    again. A hard kill of the parent between the platform starting the child and that write can still orphan the child,
-    since nothing but the platform knows about it.
+    The registry is kept in the default key-value store under the `APIFY_ACTOR_CHILD_RUNS` key, and every change is
+    stored right away. A failed store is logged, and the next change stores the registry again. A hard kill of the
+    parent between the platform starting the child and that write can still orphan the child, since nothing but the
+    platform knows about it.
     """
 
-    def __init__(self, tracker: ChildRunTracker | None, *, warn_on_excessive_runs: bool = True) -> None:
+    def __init__(self, *, enabled: bool = True, warn_on_excessive_runs: bool = True) -> None:
         """Initialize a new instance.
 
         Args:
-            tracker: Storage of the records, or `None` to turn child run tracking off.
+            enabled: Whether child run tracking is on.
             warn_on_excessive_runs: Whether to log a warning once the registry holds too many records.
         """
-        self._tracker = tracker
+        self._enabled = enabled
         self._warn_on_excessive_runs = warn_on_excessive_runs
+        self._stored = _StoredRegistry()
         self._records: dict[str, ChildRunRecord] | None = None
+        """The `runs` member of the stored registry, once loaded."""
         self._loaded = asyncio.Event()
-        """Set once the Actor has read the records from the tracker, or has failed to."""
+        """Set once the Actor has read the records from the key-value store, or has failed to."""
         self._lock = asyncio.Lock()
-        """Guards loading the records and storing them through the tracker."""
+        """Guards loading the records and storing them."""
         self._key_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         """Serializes `find_or_start` per key. A lock is dropped once no call under its key holds it."""
         self._clients: dict[str, ApifyClientAsync] = {}
         """Client the run under each key was last started or looked up with. Lost with the process."""
         self._parent_aborting = False
         """Whether this Actor run is being gracefully aborted, after which no run marked `abort_with_parent` starts."""
-        self._unsaved_keys: dict[str, None] = {}
-        """Keys whose record the tracker failed to store, in the order of the changes."""
         self._warned_excessive_runs = False
 
     @property
     def is_enabled(self) -> bool:
         """Whether child run tracking is on."""
-        return self._tracker is not None
+        return self._enabled
 
     async def find_or_start(
         self,
@@ -544,12 +463,24 @@ class ChildRunRegistry:
                     logger.info('Aborted child run "%s" with the parent', key, extra={'run_id': record.run_id})
 
     async def load(self) -> None:
-        """Read the records through the tracker, replacing any read before. Does nothing with tracking off."""
+        """Read the records from the key-value store, replacing any read before. Does nothing with tracking off.
+
+        Raises:
+            ValueError: If the stored registry is malformed.
+        """
         async with self._lock:
             try:
-                if self._tracker is not None:
-                    self._records = await self._tracker.list_runs()
-                    self._unsaved_keys.clear()
+                if self._enabled:
+                    key_value_store = await _open_default_key_value_store()
+                    stored = await key_value_store.get_value(CHILD_RUNS_KEY)
+                    try:
+                        self._stored = _StoredRegistry.model_validate({} if stored is None else stored)
+                    except ValidationError as exc:
+                        raise ValueError(
+                            f'The child run registry under the "{CHILD_RUNS_KEY}" key in the key-value store is '
+                            'malformed.'
+                        ) from exc
+                    self._records = self._stored.runs
                     self._warn_if_excessive()
             finally:
                 self._loaded.set()
@@ -564,27 +495,24 @@ class ChildRunRegistry:
         return self._records
 
     async def _store(self, key: str, record: ChildRunRecord) -> None:
-        """Store `record` under `key`, together with the records whose earlier store failed.
+        """Store `record` under `key`, and the whole registry with it.
 
         A failed store is logged and does not raise, since the run it records may already be started, and a caller that
         retries would start a duplicate. The record stays in memory, and the next change stores it again.
         """
         records = self._get_records()
-        if self._tracker is None:
+        if not self._enabled:
             raise RuntimeError('Child run tracking is turned off.')
         async with self._lock:
             records[key] = record
             self._warn_if_excessive()
-            self._unsaved_keys[key] = None
-            for unsaved_key in list(self._unsaved_keys):
-                try:
-                    await self._tracker.store_run(unsaved_key, records[unsaved_key])
-                except Exception:
-                    logger.exception(
-                        'Failed to store child run "%s" in the registry, the next change stores it again', unsaved_key
-                    )
-                    return
-                del self._unsaved_keys[unsaved_key]
+            try:
+                key_value_store = await _open_default_key_value_store()
+                await key_value_store.set_value(
+                    CHILD_RUNS_KEY, self._stored.model_dump(mode='json', by_alias=True, exclude_none=True)
+                )
+            except Exception:
+                logger.exception('Failed to store child run "%s" in the registry, the next change stores it again', key)
 
     def _warn_if_excessive(self) -> None:
         if (
@@ -596,7 +524,7 @@ class ChildRunRegistry:
         self._warned_excessive_runs = True
         logger.warning(
             'Too many child runs (%d). Tracking them can cause performance issues and excessive key-value store '
-            'usage. Turn child run tracking off with `Actor(child_run_tracker=None)`, or mute this warning with '
+            'usage. Turn child run tracking off with `Actor(track_child_runs=False)`, or mute this warning with '
             '`Actor(disable_excessive_child_run_warning=True)`.',
             len(self._get_records()),
         )
