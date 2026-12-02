@@ -465,12 +465,12 @@ def test_non_string_class_is_rejected(spider: Spider) -> None:
     'derive',
     [
         pytest.param(lambda request, _hop: request.copy(), id='retry'),
-        pytest.param(lambda request, hop: request.replace(url=f'https://example.com/{hop}'), id='redirect'),
+        pytest.param(lambda request, hop: request.replace(url=f'https://example.com/{hop:02}'), id='redirect'),
     ],
 )
 def test_stored_request_does_not_nest_across_hops(spider: Spider, derive: Callable[[Request, int], Request]) -> None:
     """Requests derived over several RQ round-trips keep a constant-size stored payload and their user data."""
-    scrapy_request = Request(url='https://example.com/0', meta={'userData': {'custom_key': 'custom_value'}})
+    scrapy_request = Request(url='https://example.com/00', meta={'userData': {'custom_key': 'custom_value'}})
     payload_sizes = []
 
     for hop in range(1, 8):
