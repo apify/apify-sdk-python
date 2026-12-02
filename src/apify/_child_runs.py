@@ -5,6 +5,7 @@ import hashlib
 import itertools
 import json
 import math
+import re
 from abc import ABC, abstractmethod
 from contextlib import asynccontextmanager, suppress
 from datetime import timedelta
@@ -62,6 +63,9 @@ _NOT_FOUND_RETRY_INTERVAL_SECS = 0.25
 
 EXCESSIVE_CHILD_RUNS_THRESHOLD = 50
 """Number of records above which the registry logs a warning about its size, once per process."""
+
+RUN_NAME_PATTERN = re.compile(r'[a-zA-Z0-9_-]{1,63}')
+"""Format of a run name: characters and a length that the platform can use as a key if it stores run names."""
 
 
 def run_key(run_id: str) -> str:
