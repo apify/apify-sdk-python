@@ -13,7 +13,7 @@ import pytest
 
 from apify_client._models import Run
 from apify_client._resource_clients import RunClientAsync
-from apify_client.errors import NotFoundError
+from apify_client.errors import ApifyApiError, NotFoundError
 from crawlee import service_locator
 from crawlee.events import Event, EventAbortingData
 
@@ -2346,6 +2346,63 @@ async def test_concurrency_limit_fetches_runs_recorded_by_earlier_process(
 
     assert order == expected_order
     assert len(apify_client_async_patcher.calls['run']['get']) == 1
+
+
+async def seed_earlier_process_run() -> None:
+    """Record an active run the way an earlier process of this Actor run would have left it."""
+    async with Actor:
+        kvs = await Actor.open_key_value_store()
+        records = {'run:old-run': {'runId': 'old-run', 'status': 'RUNNING', 'abortWithParent': False}}
+        await kvs.set_value(CHILD_RUNS_KEY, stored_registry(runs=records))
+
+
+def api_error(status_code: int) -> ApifyApiError:
+    """Build the error that the API client raises for a response with `status_code`."""
+    return ApifyApiError(Mock(status_code=status_code, text='', json=Mock(return_value={})), 1)
+
+
+@pytest.mark.parametrize(
+    'status_code',
+    [
+        pytest.param(401, id='unauthorized'),
+        pytest.param(403, id='forbidden'),
+    ],
+)
+async def test_concurrency_limit_does_not_count_a_run_the_client_may_not_read(
+    apify_client_async_patcher: ApifyClientAsyncPatcher, status_code: int
+) -> None:
+    """A recorded run whose fetch fails with 401 or 403, e.g. one started with another token, does not count."""
+    order: list[str] = []
+    apify_client_async_patcher.patch('actor', 'start', replacement_method=make_starter(order))
+    apify_client_async_patcher.patch('run', 'get', replacement_method=Mock(side_effect=api_error(status_code)))
+    await seed_earlier_process_run()
+
+    async with Actor(max_concurrent_child_runs=1):
+        await asyncio.wait_for(Actor.start('some-actor', {'name': 'new'}), timeout=1)
+
+    assert order == ['new']
+
+
+async def test_concurrency_limit_counts_a_run_whose_fetch_fails(
+    apify_client_async_patcher: ApifyClientAsyncPatcher, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A recorded run whose fetch fails with another error keeps counting toward the limit, with a warning."""
+    order: list[str] = []
+    apify_client_async_patcher.patch('actor', 'start', replacement_method=make_starter(order))
+    apify_client_async_patcher.patch('run', 'get', replacement_method=Mock(side_effect=api_error(500)))
+    await seed_earlier_process_run()
+
+    async with Actor(max_concurrent_child_runs=1):
+        start = asyncio.create_task(Actor.start('some-actor', {'name': 'new'}))
+        await asyncio.sleep(0.1)
+        is_waiting = not start.done()
+        start.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await start
+
+    assert is_waiting
+    assert order == []
+    assert 'Failed to fetch child run "run:old-run" for the concurrency limit' in caplog.text
 
 
 async def test_concurrency_limit_fetches_stale_status_of_a_run(

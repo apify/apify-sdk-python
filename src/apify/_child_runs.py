@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from pydantic.alias_generators import to_camel
 
 from apify_client._resource_clients import RunClientAsync
-from apify_client.errors import NotFoundError
+from apify_client.errors import ForbiddenError, NotFoundError, UnauthorizedError
 from apify_client.http_clients import StreamedRequestBody
 
 from apify._utils import docs_group
@@ -770,14 +770,15 @@ class ChildRunRegistry:
         freed = False
         for key, fetched_run in zip(stale_keys, fetched_runs, strict=True):
             self._status_observed_at[key] = loop.time()
+            if fetched_run is None or isinstance(fetched_run, (UnauthorizedError, ForbiddenError)):
+                # The run does not count while the API does not return it, or the client may not read it, e.g. a run
+                # started with another token by an earlier process. A later refresh fetches it again.
+                freed = freed or key not in self._missing_keys
+                self._missing_keys.add(key)
+                continue
             if isinstance(fetched_run, BaseException):
                 # The run keeps counting, and a later refresh fetches it again.
                 logger.warning('Failed to fetch child run "%s" for the concurrency limit', key, exc_info=fetched_run)
-                continue
-            if fetched_run is None:
-                # The run does not count while the API does not return it, and a later refresh fetches it again.
-                freed = freed or key not in self._missing_keys
-                self._missing_keys.add(key)
                 continue
             record = records.get(key)
             # A call under the key may have replaced the run in the meantime.
