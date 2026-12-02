@@ -2363,3 +2363,39 @@ async def test_inherited_timeout_is_resolved_when_the_start_request_goes_out(
 
     run_timeouts = [kwargs['run_timeout'] for _, kwargs in apify_client_async_patcher.calls['actor']['start']]
     assert run_timeouts == [timedelta(minutes=10), timedelta(minutes=4)]
+
+
+async def test_failed_registry_store_does_not_fail_the_start(
+    apify_client_async_patcher: ApifyClientAsyncPatcher, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A start whose record the tracker fails to store returns the started run and logs the failure."""
+    tracker = AsyncMock(spec=ChildRunTracker)
+    tracker.list_runs.return_value = {}
+    tracker.store_run.side_effect = RuntimeError('storage is down')
+    apify_client_async_patcher.patch('actor', 'start', return_value=make_run('new-run', 'READY'))
+
+    async with Actor(child_run_tracker=tracker):
+        run = await Actor.start('some-actor')
+        keys = [child_run.key for child_run in Actor.child_runs]
+
+    assert run.id == 'new-run'
+    assert keys == ['run:new-run']
+    assert 'Failed to store child run "run:new-run" in the registry' in caplog.text
+
+
+async def test_next_change_stores_the_record_of_a_failed_store_again(
+    apify_client_async_patcher: ApifyClientAsyncPatcher,
+) -> None:
+    """After a failed store, the next change stores the failed record first, then its own record."""
+    tracker = AsyncMock(spec=ChildRunTracker)
+    tracker.list_runs.return_value = {}
+    tracker.store_run.side_effect = [RuntimeError('storage is down'), None, None]
+    runs = iter([make_run('first-run', 'READY'), make_run('second-run', 'READY')])
+    apify_client_async_patcher.patch('actor', 'start', replacement_method=lambda *_args, **_kwargs: next(runs))
+
+    async with Actor(child_run_tracker=tracker):
+        await Actor.start('some-actor')
+        await Actor.start('some-actor')
+
+    stored_keys = [call.args[0] for call in tracker.store_run.await_args_list]
+    assert stored_keys == ['run:first-run', 'run:first-run', 'run:second-run']

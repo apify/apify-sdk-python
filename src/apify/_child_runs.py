@@ -129,6 +129,8 @@ class ChildRunTracker(ABC):
     async def store_run(self, key: str, record: ChildRunRecord) -> None:
         """Store `record` under `key`, replacing the record stored under it.
 
+        An exception is logged, and the Actor stores the record again with the next change.
+
         Args:
             key: Key of the record, such as `run:<run ID>` or `name:<run name>`.
             record: The record to store.
@@ -370,8 +372,9 @@ async def _get_recorded_run(run_client: RunClientAsync) -> Run | None:
 class ChildRunRegistry:
     """Records every child run of this Actor run, so that a migration, reboot, or resurrection of it keeps them.
 
-    Every change is stored by the tracker right away. A hard kill of the parent between the platform starting the child
-    and that write can still orphan the child, since nothing but the platform knows about it.
+    Every change is stored by the tracker right away. A failed store is logged, and the next change stores the record
+    again. A hard kill of the parent between the platform starting the child and that write can still orphan the child,
+    since nothing but the platform knows about it.
     """
 
     def __init__(
@@ -429,6 +432,8 @@ class ChildRunRegistry:
         self._abort_task: asyncio.Task[None] | None = None
         """Aborts the runs marked `abort_with_parent`. Once it exists, no new run marked `abort_with_parent` starts."""
         self._start_ids = itertools.count()
+        self._unsaved_keys: dict[str, None] = {}
+        """Keys whose record the tracker failed to store, in the order of the changes."""
         self._warned_excessive_runs = False
         self._starts_in_flight = 0
         """Number of start requests that are sent and whose runs are not recorded yet."""
@@ -817,6 +822,7 @@ class ChildRunRegistry:
             try:
                 if self._tracker is not None:
                     self._records = await self._tracker.list_runs()
+                    self._unsaved_keys.clear()
                     self._warn_if_excessive()
             finally:
                 self._loaded.set()
@@ -831,6 +837,11 @@ class ChildRunRegistry:
         return self._records
 
     async def _store(self, key: str, record: ChildRunRecord) -> None:
+        """Store `record` under `key`, together with the records whose earlier store failed.
+
+        A failed store is logged and does not raise, since the run it records may already be started, and a caller that
+        retries would start a duplicate. The record stays in memory, and the next change stores it again.
+        """
         records = self._get_records()
         if self._tracker is None:
             raise RuntimeError('Child run tracking is turned off.')
@@ -838,7 +849,16 @@ class ChildRunRegistry:
             records[key] = record
             self._mark_observed(key, record.status)
             self._warn_if_excessive()
-            await self._tracker.store_run(key, record)
+            self._unsaved_keys[key] = None
+            for unsaved_key in list(self._unsaved_keys):
+                try:
+                    await self._tracker.store_run(unsaved_key, records[unsaved_key])
+                except Exception:
+                    logger.exception(
+                        'Failed to store child run "%s" in the registry, the next change stores it again', unsaved_key
+                    )
+                    return
+                del self._unsaved_keys[unsaved_key]
 
     def _warn_if_excessive(self) -> None:
         if (
