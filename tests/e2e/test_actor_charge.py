@@ -164,17 +164,16 @@ async def test_actor_charge_limit(
     # usually ends as ABORTED, or as SUCCEEDED when the platform enforces the limit late.
     assert run.status in ('ABORTED', 'SUCCEEDED')
 
-    # Refetch until the charged event counts propagate and the platform accounts them for billing. The accounting
-    # caps the billed events at the budget, so only 2 of the 4 charged ones are accounted.
+    # Refetch until the charged event counts propagate on the platform. The billed counts can't be checked here: the
+    # test account owns the Actor, and the platform doesn't bill an Actor's owner for its own runs.
     run = await poll_until_condition(
         partial(_get_run, apify_client_async, run.id),
-        lambda r: r.charged_event_counts == {'foobar': 4} and r.accounted_charged_event_counts == {'foobar': 2},
+        lambda r: r.charged_event_counts == {'foobar': 4},
         timeout=CHARGE_PROPAGATION_TIMEOUT,
         poll_interval=1,
     )
 
     assert run.charged_event_counts == {'foobar': 4}
-    assert run.accounted_charged_event_counts == {'foobar': 2}
 
 
 async def test_actor_push_data_charges_both_events(
