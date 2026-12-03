@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 from pydantic.alias_generators import to_camel
 
 from apify_client.errors import NotFoundError
+from apify_client.http_clients import StreamedRequestBody
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -69,11 +70,14 @@ class ChildRunRecord(ChildRunSnapshot):
 
 
 def checksum_request(*, actor_id: str | None, task_id: str | None, run_input: Any) -> str:
-    """Hash the Actor or task and the input of a named start, in the same JSON shape as the JS SDK."""
+    """Hash the Actor or task and the input of a named start, in the same JSON shape as the JS SDK.
+
+    A streamed input is left out, because its content is read only when it is sent.
+    """
     request: dict[str, Any] = (
         {'type': 'actor', 'id': actor_id} if actor_id is not None else {'type': 'task', 'id': task_id}
     )
-    if run_input is not None:
+    if run_input is not None and not StreamedRequestBody.is_streamable(run_input):
         request['input'] = run_input
     serialized = json.dumps(request, sort_keys=True, separators=(',', ':'), ensure_ascii=False, default=str)
     return hashlib.sha256(serialized.encode()).hexdigest()
@@ -140,7 +144,7 @@ class ChildRunRegistry:
             actor_id: The Actor to start.
             task_id: The task to start, in place of `actor_id`.
             run_input: Input of the run. The recorded run is reused only if it was started with the same Actor or task
-                and input.
+                and input. A streamed input is not compared.
             client: Client used to look up the recorded run.
             start_run: Starts a new run of the Actor or task.
             resurrect_run: Resurrects the recorded run, given its ID.
