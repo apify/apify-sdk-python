@@ -4,7 +4,7 @@ import asyncio
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
 
@@ -732,7 +732,7 @@ async def test_charge_deduplicates_idempotency_key_off_platform(mock_client: Mag
 
 
 async def test_charge_registers_the_count_limited_by_the_budget(mock_client: MagicMock) -> None:
-    """Test that a charge limited by the remaining budget registers the charged count, not the requested one."""
+    """Test that a charge limited by the remaining budget registers the charged count but sends the requested one."""
     pricing_info = _make_ppe_pricing_info({'search': Decimal('1.00')})
     config = _make_config(
         is_at_home=True,
@@ -745,7 +745,7 @@ async def test_charge_registers_the_count_limited_by_the_budget(mock_client: Mag
     async with cm:
         assert (await cm.charge('search', count=5, idempotency_key='key-1')).charged_count == 3
         mock_client.run.return_value.charge.assert_awaited_once_with(
-            'search', count=3, idempotency_key='key-1', request_id=None
+            'search', count=5, idempotency_key='key-1', request_id=None
         )
 
         assert (await cm.charge('search', count=5, idempotency_key='key-1')).charged_count == 3
@@ -765,7 +765,7 @@ async def test_charge_overcharges_by_one_event_when_budget_exceeded(
     *,
     is_at_home: bool,
 ) -> None:
-    """A charge over the budget gets the chargeable count plus one, and a run strictly over budget gets nothing."""
+    """A charge over the budget reports the chargeable count plus one and a run strictly over budget reports zero."""
     pricing_info = _make_ppe_pricing_info({'search': Decimal('1.00')})
     config = _make_config(
         is_at_home=is_at_home,
@@ -788,11 +788,47 @@ async def test_charge_overcharges_by_one_event_when_budget_exceeded(
         assert cm.get_charged_event_count('search') == 4
 
     if is_at_home:
-        mock_client.run.return_value.charge.assert_awaited_once_with(
-            'search', count=2, idempotency_key=None, request_id=None
-        )
+        assert mock_client.run.return_value.charge.await_args_list == [
+            call('search', count=5, idempotency_key=None, request_id=None),
+            call('search', count=1, idempotency_key=None, request_id=None),
+        ]
     else:
         mock_client.run.return_value.charge.assert_not_called()
+
+
+async def test_charge_over_budget_still_reaches_the_platform(mock_client: MagicMock) -> None:
+    """A run whose counts already exceed the budget still sends its charges to the platform, once per key."""
+    config = _make_platform_ppe_config(charged_event_counts={'search': 1_000_000})
+    cm = ChargingManagerImplementation(config, mock_client)
+    async with cm:
+        result = await cm.charge('search', count=3, idempotency_key='key-1')
+        assert result.charged_count == 0
+        assert result.event_charge_limit_reached is True
+        assert cm.get_charged_event_count('search') == 1_000_000
+
+        repeated = await cm.charge('search', count=3, idempotency_key='key-1')
+        assert repeated.charged_count == 0
+
+    mock_client.run.return_value.charge.assert_awaited_once_with(
+        'search', count=3, idempotency_key='key-1', request_id=None
+    )
+
+
+async def test_charge_over_budget_keeps_synthetic_events_local(mock_client: MagicMock) -> None:
+    """A synthetic event over the budget is neither sent to the platform nor counted."""
+    pricing_info = _make_ppe_pricing_info({'search': Decimal('1.00'), 'apify-default-dataset-item': Decimal('1.00')})
+    config = _make_platform_ppe_config(
+        actor_pricing_info=pricing_info,
+        charged_event_counts={'search': 5},
+        max_total_charge_usd=Decimal('3.00'),
+    )
+    cm = ChargingManagerImplementation(config, mock_client)
+    async with cm:
+        result = await cm.charge('apify-default-dataset-item', count=2)
+        assert result.charged_count == 0
+        assert cm.get_charged_event_count('apify-default-dataset-item') == 0
+
+    mock_client.run.return_value.charge.assert_not_called()
 
 
 async def test_multi_tenant_run_uses_effective_actor_pricing_and_requires_request_id(mock_client: MagicMock) -> None:

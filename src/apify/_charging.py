@@ -113,8 +113,10 @@ class ChargingManager(Protocol):
 
         This is relevant only for the pay-per-event pricing model.
 
-        When `count` exceeds the remaining budget, the events that fit are charged plus one more, so that the platform
-        detects the exhausted budget and terminates the run. A run already strictly over budget charges nothing.
+        When `count` exceeds the remaining budget, `charged_count` reports the events that fit plus one more, the one
+        that lets the platform detect the exhausted budget and terminate the run. A run already strictly over budget
+        reports zero. On the platform, the full `count` of a priced event is still sent to the API, which bills events
+        only up to the run's maximum total charge.
 
         Args:
             event_name: Name of the event to be charged for.
@@ -411,7 +413,14 @@ class ChargingManagerImplementation(ChargingManager):
 
             charged_count = self._compute_charged_count(event_name, count)
 
-            if charged_count == 0:
+            # A priced event reaches the charge endpoint with its full count even past the budget. The platform bills
+            # only up to `max_total_charge_usd` and aborts the run once its own counts reach it, so its counts decide
+            # what is billed. The budget computed here limits only the result returned to the Actor.
+            is_sent_to_platform = (
+                self._is_at_home and not event_name.startswith('apify-') and event_name in self._pricing_info
+            )
+
+            if charged_count == 0 and not is_sent_to_platform:
                 return ChargeResult(
                     event_charge_limit_reached=True,
                     charged_count=0,
@@ -439,11 +448,11 @@ class ChargingManagerImplementation(ChargingManager):
                 elif event_name in self._pricing_info:
                     await self._client.run(self._actor_run_id).charge(
                         event_name,
-                        count=charged_count,
+                        count=count,
                         idempotency_key=idempotency_key,
                         request_id=request_id,
                     )
-                    logger.debug("Charged %d occurrence(s) of event '%s'.", charged_count, event_name)
+                    logger.debug("Charged %d occurrence(s) of event '%s'.", count, event_name)
                 elif event_name in self._tier_priced_events:
                     logger.warning(
                         "Event '%s' is tier-priced and is not chargeable via the pay-per-event API.", event_name
@@ -478,7 +487,7 @@ class ChargingManagerImplementation(ChargingManager):
                 )
 
             # If it is not possible to charge the full amount, log that fact
-            if charged_count < count:
+            if 0 < charged_count < count:
                 subject = 'instance' if count == 1 else 'instances'
                 logger.info(
                     "Charging %d %s of '%s' event would exceed max_total_charge_usd - only %d events were charged",
@@ -686,13 +695,13 @@ class ChargingManagerImplementation(ChargingManager):
         )
 
     def _compute_charged_count(self, event_name: str, count: int) -> int:
-        """Compute how many of `count` events to charge, given the remaining budget."""
+        """Compute how many of `count` events count as charged within the remaining budget."""
         max_chargeable = self.calculate_max_event_charge_count_within_limit(event_name)
         if max_chargeable is None or count <= max_chargeable:
             return count
 
-        # Overcharge by one event, so that the platform detects the exhausted budget and terminates the run. A run
-        # already strictly over budget gets no further charges.
+        # The charge crossing the budget counts one event over it, the one that lets the platform detect the exhausted
+        # budget. A run already strictly over budget counts no further charges.
         if self.calculate_total_charged_amount() <= self._max_total_charge_usd:
             return max_chargeable + 1
 
