@@ -122,7 +122,7 @@ async def test_charge_known_event_locally(mock_client: MagicMock) -> None:
 
 
 async def test_charge_partial_count_over_budget(mock_client: MagicMock) -> None:
-    """Test that a count exceeding the budget charges what fits plus one overcharge event."""
+    """Test that a count exceeding the budget reports only the events that fit."""
     pricing_info = _make_ppe_pricing_info({'search': Decimal('1.00')})
     config = _make_config(
         test_pay_per_event=True,
@@ -133,7 +133,7 @@ async def test_charge_partial_count_over_budget(mock_client: MagicMock) -> None:
     cm = ChargingManagerImplementation(config, mock_client)
     async with cm:
         result = await cm.charge('search', count=5)
-        assert result.charged_count == 4
+        assert result.charged_count == 3
         assert result.event_charge_limit_reached is True
 
 
@@ -291,8 +291,8 @@ async def test_get_max_total_charge_usd(mock_client: MagicMock) -> None:
         assert cm.get_max_total_charge_usd() == Decimal('42.50')
 
 
-async def test_max_total_charge_usd_zero_allows_only_the_overcharge_event(mock_client: MagicMock) -> None:
-    """Test max_total_charge_usd=0 is preserved (not converted to inf) and lets only one overcharge event through."""
+async def test_max_total_charge_usd_zero_reports_no_charges(mock_client: MagicMock) -> None:
+    """Test max_total_charge_usd=0 is preserved (not converted to inf), so no charge fits within it."""
     pricing_info = _make_ppe_pricing_info({'search': Decimal('0.01')})
     config = _make_config(
         test_pay_per_event=True,
@@ -305,7 +305,7 @@ async def test_max_total_charge_usd_zero_allows_only_the_overcharge_event(mock_c
         assert cm.get_max_total_charge_usd() == Decimal(0)
         assert cm.is_event_charge_limit_reached('search') is True
         result = await cm.charge('search', count=5)
-        assert result.charged_count == 1
+        assert result.charged_count == 0
         assert result.event_charge_limit_reached is True
 
         result = await cm.charge('search', count=5)
@@ -430,7 +430,7 @@ async def test_charge_limit_reached(mock_client: MagicMock) -> None:
         assert result1.event_charge_limit_reached is True
 
         result2 = await cm.charge('search', count=1)
-        assert result2.charged_count == 1
+        assert result2.charged_count == 0
         assert result2.event_charge_limit_reached is True
 
         result3 = await cm.charge('search', count=1)
@@ -732,7 +732,7 @@ async def test_charge_deduplicates_idempotency_key_off_platform(mock_client: Mag
 
 
 async def test_charge_registers_the_count_limited_by_the_budget(mock_client: MagicMock) -> None:
-    """Test that a charge limited by the remaining budget registers the charged count but sends the requested one."""
+    """Test that a charge over the remaining budget reports what fits, while the full count is sent and counted."""
     pricing_info = _make_ppe_pricing_info({'search': Decimal('1.00')})
     config = _make_config(
         is_at_home=True,
@@ -743,13 +743,13 @@ async def test_charge_registers_the_count_limited_by_the_budget(mock_client: Mag
     )
     cm = ChargingManagerImplementation(config, mock_client)
     async with cm:
-        assert (await cm.charge('search', count=5, idempotency_key='key-1')).charged_count == 3
+        assert (await cm.charge('search', count=5, idempotency_key='key-1')).charged_count == 2
         mock_client.run.return_value.charge.assert_awaited_once_with(
             'search', count=5, idempotency_key='key-1', request_id=None
         )
 
-        assert (await cm.charge('search', count=5, idempotency_key='key-1')).charged_count == 3
-        assert cm.get_charged_event_count('search') == 3
+        assert (await cm.charge('search', count=5, idempotency_key='key-1')).charged_count == 2
+        assert cm.get_charged_event_count('search') == 5
         assert mock_client.run.return_value.charge.await_count == 1
 
 
@@ -760,12 +760,12 @@ async def test_charge_registers_the_count_limited_by_the_budget(mock_client: Mag
         pytest.param(False, id='local'),
     ],
 )
-async def test_charge_overcharges_by_one_event_when_budget_exceeded(
+async def test_charge_over_budget_reports_only_what_fits(
     mock_client: MagicMock,
     *,
     is_at_home: bool,
 ) -> None:
-    """A charge over the budget reports the chargeable count plus one and a run strictly over budget reports zero."""
+    """A charge over the budget reports only the events that fit, while every charge is counted and sent in full."""
     pricing_info = _make_ppe_pricing_info({'search': Decimal('1.00')})
     config = _make_config(
         is_at_home=is_at_home,
@@ -778,14 +778,14 @@ async def test_charge_overcharges_by_one_event_when_budget_exceeded(
     cm = ChargingManagerImplementation(config, mock_client)
     async with cm:
         result = await cm.charge('search', count=5)
-        assert result.charged_count == 2
+        assert result.charged_count == 1
         assert result.event_charge_limit_reached is True
-        assert cm.get_charged_event_count('search') == 4
+        assert cm.get_charged_event_count('search') == 7
 
         result = await cm.charge('search', count=1)
         assert result.charged_count == 0
         assert result.event_charge_limit_reached is True
-        assert cm.get_charged_event_count('search') == 4
+        assert cm.get_charged_event_count('search') == 8
 
     if is_at_home:
         assert mock_client.run.return_value.charge.await_args_list == [
@@ -804,7 +804,7 @@ async def test_charge_over_budget_still_reaches_the_platform(mock_client: MagicM
         result = await cm.charge('search', count=3, idempotency_key='key-1')
         assert result.charged_count == 0
         assert result.event_charge_limit_reached is True
-        assert cm.get_charged_event_count('search') == 1_000_000
+        assert cm.get_charged_event_count('search') == 1_000_003
 
         repeated = await cm.charge('search', count=3, idempotency_key='key-1')
         assert repeated.charged_count == 0
@@ -815,7 +815,7 @@ async def test_charge_over_budget_still_reaches_the_platform(mock_client: MagicM
 
 
 async def test_charge_over_budget_keeps_synthetic_events_local(mock_client: MagicMock) -> None:
-    """A synthetic event over the budget is neither sent to the platform nor counted."""
+    """A synthetic event over the budget is counted locally but never sent to the platform."""
     pricing_info = _make_ppe_pricing_info({'search': Decimal('1.00'), 'apify-default-dataset-item': Decimal('1.00')})
     config = _make_platform_ppe_config(
         actor_pricing_info=pricing_info,
@@ -826,7 +826,7 @@ async def test_charge_over_budget_keeps_synthetic_events_local(mock_client: Magi
     async with cm:
         result = await cm.charge('apify-default-dataset-item', count=2)
         assert result.charged_count == 0
-        assert cm.get_charged_event_count('apify-default-dataset-item') == 0
+        assert cm.get_charged_event_count('apify-default-dataset-item') == 2
 
     mock_client.run.return_value.charge.assert_not_called()
 

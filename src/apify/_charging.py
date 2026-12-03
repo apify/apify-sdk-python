@@ -113,10 +113,9 @@ class ChargingManager(Protocol):
 
         This is relevant only for the pay-per-event pricing model.
 
-        When `count` exceeds the remaining budget, `charged_count` reports the events that fit plus one more, the one
-        that lets the platform detect the exhausted budget and terminate the run. A run already strictly over budget
-        reports zero. On the platform, the full `count` of a priced event is still sent to the API, which bills events
-        only up to the run's maximum total charge.
+        When `count` exceeds the remaining budget, `charged_count` reports only the events that fit. On the platform,
+        the full `count` of a priced event is still sent to the API, which bills events only up to the run's maximum
+        total charge and then terminates the run.
 
         Args:
             event_name: Name of the event to be charged for.
@@ -411,21 +410,10 @@ class ChargingManagerImplementation(ChargingManager):
                     chargeable_within_limit=self.compute_chargeable(),
                 )
 
-            charged_count = self._compute_charged_count(event_name, count)
-
             # A priced event reaches the charge endpoint with its full count even past the budget. The platform bills
             # only up to `max_total_charge_usd` and aborts the run once its own counts reach it, so its counts decide
-            # what is billed. The budget computed here limits only the result returned to the Actor.
-            is_sent_to_platform = (
-                self._is_at_home and not event_name.startswith('apify-') and event_name in self._pricing_info
-            )
-
-            if charged_count == 0 and not is_sent_to_platform:
-                return ChargeResult(
-                    event_charge_limit_reached=True,
-                    charged_count=0,
-                    chargeable_within_limit=self.compute_chargeable(),
-                )
+            # what is billed. The remaining budget limits only the `charged_count` returned to the Actor.
+            charged_count = self._compute_charged_count(event_name, count)
 
             pricing_info = self._pricing_info.get(
                 event_name,
@@ -460,9 +448,9 @@ class ChargingManagerImplementation(ChargingManager):
                 else:
                     logger.warning("Attempting to charge for an unknown event '%s'", event_name)
 
-            # Count the charge only after the API call succeeds, so a failed call retried under the same key is
-            # counted once.
-            self._charged_event_counts[event_name] = self._charged_event_counts.get(event_name, 0) + charged_count
+            # The local counts mirror the platform's, so they take the full count. Counting only after the API call
+            # succeeds keeps a failed call retried under the same key from being counted twice.
+            self._charged_event_counts[event_name] = self._charged_event_counts.get(event_name, 0) + count
 
             # Remember the key for every charge that was counted, including events the API never receives, such as
             # synthetic and tier-priced ones - those are counted locally and a repeat would count them twice.
@@ -695,17 +683,11 @@ class ChargingManagerImplementation(ChargingManager):
         )
 
     def _compute_charged_count(self, event_name: str, count: int) -> int:
-        """Compute how many of `count` events count as charged within the remaining budget."""
+        """Compute how many of the `count` events are reported as charged within the remaining budget."""
         max_chargeable = self.calculate_max_event_charge_count_within_limit(event_name)
-        if max_chargeable is None or count <= max_chargeable:
+        if max_chargeable is None:
             return count
-
-        # The charge crossing the budget counts one event over it, the one that lets the platform detect the exhausted
-        # budget. A run already strictly over budget counts no further charges.
-        if self.calculate_total_charged_amount() <= self._max_total_charge_usd:
-            return max_chargeable + 1
-
-        return 0
+        return min(count, max_chargeable)
 
     @property
     def _charged_event_counts(self) -> dict[str, int]:
