@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import inspect
 import os
 from collections import defaultdict
@@ -164,14 +163,9 @@ class ApifyClientAsyncPatcher:
                     async def replacement_method(*args: Any, **kwargs: Any) -> Any:
                         return original_replacement_method(*args, **kwargs)
             else:
-                original_return_value = return_value
-                try:
-                    loop = asyncio.get_running_loop()
-                except RuntimeError:
-                    # No event loop is running, create a new one
-                    loop = asyncio.new_event_loop()
-                return_value = loop.create_future()
-                return_value.set_result(original_return_value)
+
+                async def replacement_method(*_args: Any, **_kwargs: Any) -> Any:
+                    return return_value
 
         if not replacement_method:
 
