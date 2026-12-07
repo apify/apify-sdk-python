@@ -36,16 +36,16 @@
         "unist-util-visit": "^5.2.0"
     },
     "devDependencies": {
-        "@apify/oxlint-config": "^0.4.0",
+        "@apify/oxlint-config": "^0.4.1",
         "@apify/tsconfig": "^0.2.0",
         "@docusaurus/module-type-aliases": "^3.10.2",
         "@docusaurus/types": "^3.10.2",
-        "@types/react": "^19.3.0",
-        "markdownlint": "^0.42.1",
-        "markdownlint-cli": "^0.50.0",
+        "@types/react": "^19.3.3",
+        "markdownlint": "^0.42.2",
+        "markdownlint-cli": "^0.50.1",
         "oxfmt": "^0.80.0",
-        "oxlint": "^1.93.0",
-        "oxlint-tsgolint": "^7.0.2006",
+        "oxlint": "^1.96.0",
+        "oxlint-tsgolint": "^7.0.2009",
         "rimraf": "^6.1.4",
         "typescript": "^6.0.3"
     },
