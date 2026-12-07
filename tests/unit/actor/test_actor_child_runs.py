@@ -1687,13 +1687,13 @@ async def test_excessive_child_runs_warning(
 async def test_registry_keeps_unknown_kinds_fields_and_members(
     apify_client_async_patcher: ApifyClientAsyncPatcher,
 ) -> None:
-    """Records of unknown kinds, unknown record fields and unknown top-level members survive a rewrite."""
-    unknown_record = {'runId': 'other-run', 'status': 'RUNNING', 'abortWithParent': False, 'extra': 1}
+    """Records of unknown kinds, unknown record fields and unknown top-level members survive a rewrite, also as null."""
+    unknown_record = {'runId': 'other-run', 'status': 'RUNNING', 'abortWithParent': False, 'extra': 1, 'meta': None}
     apify_client_async_patcher.patch('actor', 'start', return_value=make_run('new-run', 'READY'))
 
     async with Actor:
         kvs = await Actor.open_key_value_store()
-        await kvs.set_value(CHILD_RUNS_KEY, {'runs': {'future:x': unknown_record}, 'version': 2})
+        await kvs.set_value(CHILD_RUNS_KEY, {'runs': {'future:x': unknown_record}, 'version': 2, 'notes': None})
 
     async with Actor:
         keys = registry_keys()
@@ -1708,6 +1708,7 @@ async def test_registry_keeps_unknown_kinds_fields_and_members(
             'run:new-run': {'runId': 'new-run', 'status': 'READY', 'abortWithParent': False},
         },
         'version': 2,
+        'notes': None,
     }
 
 

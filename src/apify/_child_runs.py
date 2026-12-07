@@ -7,7 +7,7 @@ from logging import getLogger
 from typing import TYPE_CHECKING, Any
 from weakref import WeakValueDictionary
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, ValidationError, model_serializer
 from pydantic.alias_generators import to_camel
 
 from apify_client._resource_clients import RunClientAsync
@@ -73,6 +73,14 @@ class ChildRunRecord(BaseModel):
 
     checksum: str | None = None
     """SHA-256 of the request a named run was started with. `None` for a run started without a run name."""
+
+    @model_serializer(mode='wrap')
+    def _serialize(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        # Only a missing checksum is left out. Unknown fields are kept as they are, also when they are null.
+        data = handler(self)
+        if self.checksum is None:
+            del data['checksum']
+        return data
 
 
 @docs_group('Actor')
@@ -507,9 +515,7 @@ class ChildRunRegistry:
             self._warn_if_excessive()
             try:
                 key_value_store = await _open_default_key_value_store()
-                await key_value_store.set_value(
-                    CHILD_RUNS_KEY, self._stored.model_dump(mode='json', by_alias=True, exclude_none=True)
-                )
+                await key_value_store.set_value(CHILD_RUNS_KEY, self._stored.model_dump(mode='json', by_alias=True))
             except Exception:
                 logger.exception('Failed to store child run "%s" in the registry, the next change stores it again', key)
 
