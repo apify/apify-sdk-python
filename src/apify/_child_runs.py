@@ -45,7 +45,7 @@ EXCESSIVE_CHILD_RUNS_THRESHOLD = 50
 
 
 def run_key(run_id: str) -> str:
-    """Return the registry key of a child run started without a run name."""
+    """Return the registry key of a child run started without an explicit or implicit run name."""
     return f'run:{run_id}'
 
 
@@ -58,6 +58,11 @@ def run_name_from_key(key: str) -> str | None:
     """Return the run name in a registry key, or `None` for a key of another kind."""
     kind, _, value = key.partition(':')
     return value if kind == 'name' else None
+
+
+def implicit_key(checksum: str) -> str:
+    """Return the registry key of a child run whose implicit run name is the checksum of its request."""
+    return f'implicit:{checksum}'
 
 
 class ChildRunRecord(BaseModel):
@@ -78,7 +83,7 @@ class ChildRunRecord(BaseModel):
     """Whether the run is aborted when this Actor run is gracefully aborted."""
 
     checksum: str | None = None
-    """SHA-256 of the request a named run was started with. `None` for a run started without a run name."""
+    """SHA-256 of the request a run with an explicit or implicit run name was started with, `None` for any other run."""
 
     @model_serializer(mode='wrap')
     def _serialize(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -202,8 +207,16 @@ def _to_json_input(run_input: Any, content_type: str | None) -> Any:
     """
     if content_type and 'application/json' not in content_type.lower():
         raise TypeError(f'the content type of the input is {content_type!r}')
-    if isinstance(run_input, (str, bytes, bytearray)) or StreamedRequestBody.is_streamable(run_input):
+    if StreamedRequestBody.is_streamable(run_input):
         raise TypeError(f'the input is a {type(run_input).__name__}')
+    if isinstance(run_input, (str, bytes, bytearray)):
+        # The client sends a string or bytes input as it is, so it is JSON only under a JSON content type.
+        if not content_type:
+            raise TypeError(f'the input is a {type(run_input).__name__}')
+        try:
+            return json.loads(run_input)
+        except ValueError as exc:
+            raise TypeError(f'the input is not valid JSON ({exc})') from exc
     serialized = json.dumps(run_input, ensure_ascii=False, allow_nan=False, default=str)
     return json.loads(serialized)
 
@@ -241,6 +254,7 @@ def checksum_request(
     content_type: str | None = None,
     options: dict[str, Any] | None = None,
     run_name: str | None = None,
+    require_json_input: bool = False,
 ) -> str:
     """Hash the Actor or task, the input, and the run options of a start, as the named child runs spec defines.
 
@@ -253,6 +267,11 @@ def checksum_request(
         content_type: Content type of the input.
         options: Run options from `checksum_run_options`.
         run_name: Run name of the call, used in the warning about an input that is not JSON.
+        require_json_input: Whether an input that is not JSON raises instead. An implicit run name needs the input,
+            since without it calls with different inputs would get the same name.
+
+    Raises:
+        TypeError: If `require_json_input` is set and the client would not send the input as JSON.
     """
     request: dict[str, Any] = (
         {'type': 'actor', 'id': actor_id} if actor_id is not None else {'type': 'task', 'id': task_id}
@@ -260,6 +279,11 @@ def checksum_request(
     try:
         json_input = _to_json_input(run_input, content_type)
     except TypeError as exc:
+        if require_json_input:
+            raise TypeError(
+                f'An implicit run name needs a JSON input, but {exc}. Pass a `run_name`, or turn '
+                '`Configuration.auto_memoize_child_runs` off.'
+            ) from exc
         logger.warning(
             'The input of child run "%s" is not JSON (%s), so it was not checked against the recorded run',
             run_name,
@@ -414,7 +438,7 @@ class ChildRunRegistry:
             return run, True
 
     async def record(self, run: Run, *, client: ApifyClientAsync) -> str:
-        """Record a run started without a run name.
+        """Record a run started without an explicit or implicit run name.
 
         Args:
             run: The run as returned by the start request.
