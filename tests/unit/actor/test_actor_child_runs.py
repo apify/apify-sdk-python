@@ -2500,6 +2500,36 @@ async def test_reboot_cancelled_before_it_pauses_the_starts_keeps_another_pause(
     assert is_paused
 
 
+async def test_start_held_back_until_the_abort_began_is_not_sent() -> None:
+    """A start with `abort_with_parent` that a reboot held back raises once released, if the abort began meanwhile."""
+    client = Mock()
+    start_run = AsyncMock(return_value=make_run('new-run', 'READY'))
+
+    async with Actor:
+        registry = ChildRunRegistry()
+        await registry.load()
+        registry.pause_starts()
+        start = asyncio.create_task(
+            registry.find_or_start(
+                name_key('scrape-eu'),
+                checksum='checksum',
+                client=client,
+                start_run=start_run,
+                abort_with_parent=True,
+            )
+        )
+        await asyncio.sleep(0.05)
+        abort = asyncio.create_task(registry.abort_runs_with_parent(client))
+        await asyncio.sleep(0)
+        registry.resume_starts()
+        with pytest.raises(RuntimeError, match='was not started, since this Actor run is being aborted'):
+            await asyncio.wait_for(start, timeout=1)
+        await asyncio.wait_for(abort, timeout=1)
+        registry.reset_abort()
+
+    start_run.assert_not_awaited()
+
+
 async def test_failed_reboot_resumes_child_run_starts(
     apify_client_async_patcher: ApifyClientAsyncPatcher, monkeypatch: pytest.MonkeyPatch
 ) -> None:

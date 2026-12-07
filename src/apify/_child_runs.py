@@ -455,8 +455,7 @@ class ChildRunRegistry:
                     extra={'run_id': record.run_id},
                 )
 
-            self._check_not_aborting(name, abort_with_parent=bool(abort_with_parent))
-            async with self._start_in_flight(name):
+            async with self._start_in_flight(name, abort_with_parent=bool(abort_with_parent)):
                 run = await start_run()
                 new_record = ChildRunRecord(
                     run_id=run.id,
@@ -491,8 +490,7 @@ class ChildRunRegistry:
         """
         # The lock lets an abort of the child runs wait until the start is recorded.
         async with self._hold(asyncio.Lock(), marks=abort_with_parent):
-            self._check_not_aborting(None, abort_with_parent=abort_with_parent)
-            async with self._start_in_flight(None):
+            async with self._start_in_flight(None, abort_with_parent=abort_with_parent):
                 run = await start_run()
                 key = run_key(run.id)
                 record = ChildRunRecord(run_id=run.id, status=run.status, abort_with_parent=abort_with_parent)
@@ -616,13 +614,14 @@ class ChildRunRegistry:
             await self.update(key, run)
 
     @contextlib.asynccontextmanager
-    async def _start_in_flight(self, name: str | None) -> AsyncGenerator[None]:
+    async def _start_in_flight(self, name: str | None, *, abort_with_parent: bool) -> AsyncGenerator[None]:
         """Count a start from the moment its request is sent until its run is recorded.
 
-        A parent that is about to reboot or metamorph holds the start back, and an exiting parent rejects it.
+        A parent that is about to reboot or metamorph holds the start back, and an exiting parent rejects it. A start
+        with `abort_with_parent` is checked against the abort only once it is no longer held back.
 
         Raises:
-            RuntimeError: If the parent is exiting.
+            RuntimeError: If the parent is exiting, or `abort_with_parent` is set and this Actor run is being aborted.
         """
         # A parent that is about to reboot or metamorph sends no more start requests.
         # A start woken by `resume_starts` waits again if another pause began before it ran.
@@ -631,6 +630,7 @@ class ChildRunRegistry:
         if self._is_closed:
             subject = 'A child run' if name is None else f'Child run "{name}"'
             raise RuntimeError(f'{subject} was not started, since this Actor is exiting.')
+        self._check_not_aborting(name, abort_with_parent=abort_with_parent)
         self._starts_in_flight += 1
         self._no_starts_in_flight.clear()
         try:
