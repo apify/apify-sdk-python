@@ -1920,6 +1920,7 @@ class _ActorType:
             custom_after_sleep = self.configuration.metamorph_after_sleep
 
         self._is_rebooting = True
+        starts_paused = False
 
         try:
             # Call all the listeners for the PERSIST_STATE and MIGRATING events, and wait for them to finish.
@@ -1952,6 +1953,7 @@ class _ActorType:
             # The next process gets the child runs back from the registry, so every started run needs its record. No
             # new start request goes out from here on, since this process can stop before it records the run.
             self._child_run_registry.pause_starts()
+            starts_paused = True
             await self._child_run_registry.wait_for_starts_in_flight()
 
             self.log.debug('Rebooting the Actor run.')
@@ -1959,7 +1961,8 @@ class _ActorType:
         except BaseException:
             # Reset the flag so that a failed or cancelled reboot can be retried.
             self._is_rebooting = False
-            self._child_run_registry.resume_starts()
+            if starts_paused:
+                self._child_run_registry.resume_starts()
             raise
 
         if custom_after_sleep:

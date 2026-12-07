@@ -2451,6 +2451,55 @@ async def test_start_released_by_resume_waits_again_when_starts_are_paused_again
     start_run.assert_awaited_once()
 
 
+async def test_starts_stay_paused_until_every_pause_is_resumed() -> None:
+    """A failed metamorph does not release the starts while a reboot still holds them back."""
+    client = Mock()
+    start_run = AsyncMock(return_value=make_run('new-run', 'READY'))
+
+    async with Actor:
+        registry = ChildRunRegistry()
+        await registry.load()
+        registry.pause_starts()
+        registry.pause_starts()
+        start = asyncio.create_task(
+            registry.find_or_start(name_key('scrape-eu'), checksum='checksum', client=client, start_run=start_run)
+        )
+        registry.resume_starts()
+        await asyncio.sleep(0.05)
+        start_run.assert_not_awaited()
+        registry.resume_starts()
+        await asyncio.wait_for(start, timeout=1)
+
+    start_run.assert_awaited_once()
+
+
+async def test_reboot_cancelled_before_it_pauses_the_starts_keeps_another_pause(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reboot that ends before it pauses the starts does not release the starts that a metamorph holds back."""
+    listener_started = asyncio.Event()
+
+    async def slow_listener(_data: Any) -> None:
+        listener_started.set()
+        await asyncio.sleep(10)
+
+    async with Actor:
+        # Only the check in the method sees the platform, so the storages stay local.
+        monkeypatch.setattr(_ActorType, 'is_at_home', lambda _self: True)
+        Actor.configuration.actor_run_id = 'some-run-id'
+        Actor.on(Event.MIGRATING, slow_listener)
+        Actor._child_run_registry.pause_starts()
+        reboot = asyncio.create_task(Actor.reboot(custom_after_sleep=timedelta(0)))
+        await listener_started.wait()
+        reboot.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reboot
+        is_paused = not Actor._child_run_registry._starts_allowed.is_set()
+        Actor._child_run_registry.resume_starts()
+
+    assert is_paused
+
+
 async def test_failed_reboot_resumes_child_run_starts(
     apify_client_async_patcher: ApifyClientAsyncPatcher, monkeypatch: pytest.MonkeyPatch
 ) -> None:

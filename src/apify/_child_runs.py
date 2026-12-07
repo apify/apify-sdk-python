@@ -372,6 +372,8 @@ class ChildRunRegistry:
         self._starts_allowed = asyncio.Event()
         """Cleared while the parent reboots or metamorphs, when it could no longer record a new run."""
         self._starts_allowed.set()
+        self._pause_count = 0
+        """Number of reboots and metamorphs that hold back the starts. The starts go out only at zero."""
         self._is_closed = False
         """Whether the parent is exiting, after which no run starts."""
 
@@ -644,11 +646,17 @@ class ChildRunRegistry:
         A parent that reboots or metamorphs calls this first. The process can stop before it records a run that it
         starts from here on, and its next process would not know about the run.
         """
+        self._pause_count += 1
         self._starts_allowed.clear()
 
     def resume_starts(self) -> None:
-        """Let the start requests go out again, after a reboot or a metamorph that failed."""
-        self._starts_allowed.set()
+        """End one `pause_starts`, after a reboot or a metamorph that failed.
+
+        The start requests go out again once every reboot and metamorph that paused them has failed.
+        """
+        self._pause_count -= 1
+        if self._pause_count == 0:
+            self._starts_allowed.set()
 
     def close(self) -> None:
         """Reject every start that is not sent yet, since the parent is exiting."""
@@ -693,6 +701,7 @@ class ChildRunRegistry:
             ValueError: If the stored registry is malformed.
         """
         self._is_closed = False
+        self._pause_count = 0
         self._starts_allowed.set()
         async with self._lock:
             try:
