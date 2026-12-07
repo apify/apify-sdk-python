@@ -85,7 +85,9 @@ class ApifyRequestList(RequestList):
         `method`, `payload`, `headers`, and `userData` are applied to every request produced from that entry.
 
         Args:
-            name: An optional name for the request list, used for state persistence.
+            name: An optional name for the request list. With a name, the list persists its state in the default
+                key-value store under keys derived from the name, so a restarted or migrated Actor continues where it
+                left off. For the exact keys, see the `name` argument of the Crawlee `RequestList`.
             request_list_sources_input: A list of request source dicts in the standard Apify format. Each dict must
                 contain either a `url` key or a `requestsFromUrl` key. If `None` or empty, an empty request list
                 is returned.

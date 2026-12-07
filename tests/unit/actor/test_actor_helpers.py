@@ -70,10 +70,9 @@ def fake_actor_run() -> Run:
 
 
 @pytest.fixture(autouse=True)
-async def run_waiting(apify_client_async_patcher: ApifyClientAsyncPatcher, fake_actor_run: Run) -> SimpleNamespace:
+def run_waiting(apify_client_async_patcher: ApifyClientAsyncPatcher, fake_actor_run: Run) -> SimpleNamespace:
     """Make waiting for a run and redirecting its log work without the API, as `Actor.call_task` does both.
 
-    The fixture is async, since the patcher needs the running event loop to build the awaitable return values.
     Returns the run that the wait ends with, and the mocks that stand in for `RunClientAsync.get_streamed_log` and
     `get_status_message_watcher`.
     """
@@ -301,8 +300,10 @@ async def test_max_items_warns_deprecated(
         with pytest.warns(FutureWarning, match='`max_total_charge_usd`') as record:
             await getattr(Actor, sdk_method)('some-id', max_items=42)
 
-    # Only the future warnings count: a `ResourceWarning` from an object of an earlier test can be collected here.
-    assert [warning.filename for warning in record if issubclass(warning.category, FutureWarning)] == [__file__]
+    # The garbage collector can emit unrelated warnings, e.g. a `ResourceWarning`, inside the block.
+    future_warnings = [warning for warning in record if warning.category is FutureWarning]
+    assert len(future_warnings) == 1
+    assert future_warnings[0].filename == __file__
 
 
 @pytest.mark.parametrize(
@@ -472,8 +473,10 @@ async def test_add_webhook_idempotency_key_warns_deprecated() -> None:
         with pytest.warns(DeprecationWarning, match='`idempotency_key`') as record:
             await Actor.add_webhook(webhook, idempotency_key='some-key')
 
-    assert len(record) == 1
-    assert record[0].filename == __file__
+    # The garbage collector can emit unrelated warnings, e.g. a `ResourceWarning`, inside the block.
+    deprecation_warnings = [warning for warning in record if warning.category is DeprecationWarning]
+    assert len(deprecation_warnings) == 1
+    assert deprecation_warnings[0].filename == __file__
 
 
 async def test_set_status_message_locally(caplog: pytest.LogCaptureFixture) -> None:

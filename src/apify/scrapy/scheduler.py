@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 from scrapy import Spider
 from scrapy import __version__ as scrapy_version
 from scrapy.core.scheduler import BaseScheduler
-from scrapy.utils.reactor import is_asyncio_reactor_installed
+from scrapy.utils.asyncio import is_asyncio_available
 
 from ._async_thread import AsyncThread
 from ._warnings import warn_about_uninitialized_actor
@@ -55,7 +55,7 @@ class ApifyScheduler(BaseScheduler):
     then, as when the run is being aborted, it marks the ones Scrapy finishes as handled, so the next run does not
     repeat them.
 
-    This scheduler requires the asyncio Twisted reactor to be installed.
+    This scheduler requires asyncio support in Scrapy: the asyncio Twisted reactor or a running asyncio loop.
     """
 
     def __init__(
@@ -63,7 +63,15 @@ class ApifyScheduler(BaseScheduler):
         async_thread_timeout: timedelta = timedelta(seconds=60),
         crawler: Crawler | None = None,
     ) -> None:
-        if not is_asyncio_reactor_installed():
+        try:
+            asyncio_available = is_asyncio_available()
+        except RuntimeError as exc:
+            raise ValueError(
+                f'{ApifyScheduler.__qualname__} found neither an installed Twisted reactor nor a running asyncio '
+                'loop. Let a running Scrapy crawler create it.',
+            ) from exc
+
+        if not asyncio_available:
             raise ValueError(
                 f'{ApifyScheduler.__qualname__} requires the asyncio Twisted reactor. '
                 'Make sure you have it configured in the TWISTED_REACTOR setting. See the asyncio '
@@ -185,7 +193,7 @@ class ApifyScheduler(BaseScheduler):
                         if outcome is not None:
                             logger.error(
                                 'Failed to reclaim the request %s in the request queue.',
-                                apify_request,
+                                apify_request.unique_key,
                                 exc_info=outcome,
                             )
 
@@ -303,7 +311,7 @@ class ApifyScheduler(BaseScheduler):
             scrapy_request = to_scrapy_request(apify_request, spider=self.spider)
         except Exception as exc:
             logger.warning(
-                'Failed to convert Apify request %s to a Scrapy request; skipping it: %s', apify_request, exc
+                'Failed to convert Apify request %s to a Scrapy request; skipping it: %s', apify_request.unique_key, exc
             )
             try:
                 self._async_thread.run_coro(self._rq.mark_request_as_handled(apify_request))
@@ -497,7 +505,7 @@ class ApifyScheduler(BaseScheduler):
             if outcome is not None:
                 logger.error(
                     'Failed to mark the request %s as handled in the request queue.',
-                    apify_request,
+                    apify_request.unique_key,
                     exc_info=outcome,
                 )
                 failed.append((apify_request, scrapy_request))

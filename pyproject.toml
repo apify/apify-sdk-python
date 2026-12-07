@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "apify"
-version = "4.3.0"
+version = "4.3.1"
 description = "Apify SDK for Python"
 authors = [{ name = "Apify Technologies s.r.o.", email = "support@apify.com" }]
 license = "Apache-2.0"
@@ -83,7 +83,7 @@ dev = [
     "pytest<10.0.0",
     "ruff~=0.17.0",
     "setuptools", # setuptools are used by pytest but not explicitly required
-    "ty~=0.0.0",
+    "ty<2.0.0",
     "types-cachetools<7.0.1",
     "uvicorn[standard]",
     "werkzeug<4.0.0", # Werkzeug is used by httpserver
