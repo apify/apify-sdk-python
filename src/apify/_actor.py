@@ -1849,7 +1849,8 @@ class _ActorType:
         the default storages are preserved, and the new input is stored under the `INPUT-METAMORPH-1` key in the same
         default key-value store. The target Actor also gets the child runs this Actor run recorded. Before the
         metamorph, this method waits up to 10 seconds for the child run starts that are already sent, and it holds
-        back the ones that are not sent yet.
+        back the ones that are not sent yet. If the metamorph request fails, they go out again. Otherwise, they wait
+        until the container stops, or raise a `RuntimeError` if this Actor exits first.
 
         Args:
             target_actor_id: ID of the target Actor that the run should be transformed into
@@ -1905,7 +1906,8 @@ class _ActorType:
         The system stops the current container and starts a new one, with the same run ID and default storages. The
         recorded child runs keep running, and the new container gets them back from the child run registry. Before
         the reboot, this method waits up to 10 seconds for the child run starts that are already sent, and it holds
-        back the ones that are not sent yet.
+        back the ones that are not sent yet. If the reboot request fails, they go out again. Otherwise, they wait
+        until the container stops, or raise a `RuntimeError` if this Actor exits first.
 
         Args:
             event_listeners_timeout: How long should the Actor wait for Actor event listeners to finish before exiting.

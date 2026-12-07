@@ -410,8 +410,9 @@ class ChildRunRegistry:
 
         Raises:
             ValueError: If the run recorded under `key` was started with a different request.
-            RuntimeError: If this Actor run is being aborted or is exiting, and `abort_with_parent` is set for a new
-                run, or for a recorded active run that is not marked yet. No run is started or returned.
+            RuntimeError: If a new run would start while this Actor is exiting, or if this Actor run is being aborted
+                or is exiting, and `abort_with_parent` is set for a new run, or for a recorded active run that is not
+                marked yet. No run is started or returned.
         """
         # Errors name the run by the `run_name` the caller passed, not by its key.
         name = run_name_from_key(key) or key
@@ -485,8 +486,8 @@ class ChildRunRegistry:
             The run, and its key in the registry.
 
         Raises:
-            RuntimeError: If `abort_with_parent` is set and this Actor run is being aborted or is exiting. No run is
-                started.
+            RuntimeError: If this Actor is exiting, or `abort_with_parent` is set and this Actor run is being aborted
+                or is exiting. No run is started.
         """
         # The lock lets an abort of the child runs wait until the start is recorded.
         async with self._hold(asyncio.Lock(), marks=abort_with_parent):
