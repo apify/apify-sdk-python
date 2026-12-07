@@ -888,6 +888,7 @@ def test_checksum_ignores_json_content_type_and_empty_options() -> None:
         pytest.param(b'{"a": 1}', None, id='bytes'),
         pytest.param(io.BytesIO(b'{"a": 1}'), None, id='stream'),
         pytest.param({'a': 1}, 'text/plain', id='other content type'),
+        pytest.param('{"a": 1', 'application/json', id='string with invalid JSON'),
     ],
 )
 def test_checksum_leaves_out_input_not_sent_as_json(
@@ -900,6 +901,20 @@ def test_checksum_leaves_out_input_not_sent_as_json(
 
     assert checksum == checksum_request(actor_id='some-actor')
     assert 'The input of child run "scrape-eu" is not JSON' in caplog.text
+
+
+@pytest.mark.parametrize(
+    'run_input',
+    [
+        pytest.param('{"b": 2, "a": 1}', id='string'),
+        pytest.param(b'{"b": 2, "a": 1}', id='bytes'),
+    ],
+)
+def test_checksum_parses_input_sent_as_json_text(run_input: str | bytes) -> None:
+    """A string or bytes input with a JSON content type has the checksum of the JSON document it holds."""
+    checksum = checksum_request(actor_id='some-actor', run_input=run_input, content_type='application/json')
+
+    assert checksum == checksum_request(actor_id='some-actor', run_input={'a': 1, 'b': 2})
 
 
 def test_checksum_run_options_use_the_api_names_and_values() -> None:
@@ -1008,7 +1023,7 @@ async def test_child_runs_includes_run_started_in_this_process(
     async with Actor:
         await Actor.start('some-actor', run_name='scrape-eu', abort_with_parent=True)
         [client] = await Actor.child_runs()
-        records = Actor._child_run_registry._get_records()
+        records = dict(Actor._child_run_registry._get_records())
 
     assert client.resource_id == 'new-run'
     assert client.abort_with_parent is True
@@ -1365,6 +1380,89 @@ async def test_aborting_waits_for_a_named_start_in_flight() -> None:
     client.run.return_value.abort.assert_awaited_once_with(gracefully=True)
 
 
+async def test_aborting_waits_for_an_unnamed_start_in_flight() -> None:
+    """An unnamed marked start in flight when the parent is aborted has its run aborted once the run is recorded."""
+    client = Mock()
+    client.run.return_value.abort = AsyncMock(return_value=make_run('new-run', 'ABORTING'))
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def start_run() -> Run:
+        started.set()
+        await release.wait()
+        return make_run('new-run', 'READY')
+
+    async with Actor:
+        registry = ChildRunRegistry()
+        await registry.load()
+        start_task = asyncio.create_task(registry.start(client=client, start_run=start_run, abort_with_parent=True))
+        await started.wait()
+        abort_task = asyncio.create_task(registry.abort_runs_with_parent(client))
+        await asyncio.sleep(0)
+        assert not abort_task.done()
+        release.set()
+        await asyncio.gather(start_task, abort_task)
+
+    client.run.return_value.abort.assert_awaited_once_with(gracefully=True)
+
+
+async def test_abort_that_outlives_a_reset_aborts_no_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An abort still waiting for a start after `reset_abort` does not abort the runs started after the reset."""
+    monkeypatch.setattr(_child_runs, 'ABORT_WITH_PARENT_TIMEOUT_SECS', 0.1)
+    client = Mock()
+    client.run.return_value.abort = AsyncMock(return_value=make_run('new-run', 'ABORTING'))
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def start_slow_run() -> Run:
+        started.set()
+        await release.wait()
+        return make_run('slow-run', 'READY')
+
+    async def start_new_run() -> Run:
+        return make_run('new-run', 'READY')
+
+    async with Actor:
+        registry = ChildRunRegistry()
+        await registry.load()
+        slow_start = asyncio.create_task(
+            registry.start(client=client, start_run=start_slow_run, abort_with_parent=True)
+        )
+        await started.wait()
+        await registry.abort_runs_with_parent(client)
+        registry.reset_abort()
+        await registry.start(client=client, start_run=start_new_run, abort_with_parent=True)
+        release.set()
+        await slow_start
+        assert registry._abort_requests_task is not None
+        await registry._abort_requests_task
+
+    client.run.return_value.abort.assert_not_awaited()
+
+
+async def test_aborting_does_not_wait_for_an_unmarked_start_in_flight(caplog: pytest.LogCaptureFixture) -> None:
+    """A start in flight without `abort_with_parent` does not hold up the abort of the child runs."""
+    client = Mock()
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def start_run() -> Run:
+        started.set()
+        await release.wait()
+        return make_run('new-run', 'READY')
+
+    async with Actor:
+        registry = ChildRunRegistry()
+        await registry.load()
+        start_task = asyncio.create_task(registry.start(client=client, start_run=start_run))
+        await started.wait()
+        await asyncio.wait_for(registry.abort_runs_with_parent(client), timeout=5)
+        release.set()
+        await start_task
+
+    assert 'Stopped waiting' not in caplog.text
+
+
 async def test_named_start_queued_behind_a_start_in_flight_returns_its_run_once_aborting() -> None:
     """A named start waiting on its name while the parent is aborted gets the run in flight, which is aborted."""
     client = Mock()
@@ -1537,6 +1635,35 @@ async def test_unnamed_start_does_not_warn_experimental(apify_client_async_patch
         with warnings.catch_warnings():
             warnings.simplefilter('error')
             await Actor.start('some-actor')
+
+
+@pytest.mark.parametrize(
+    'method_name',
+    [
+        pytest.param('start', id='start'),
+        pytest.param('call', id='call'),
+        pytest.param('start_task', id='start task'),
+        pytest.param('call_task', id='call task'),
+    ],
+)
+async def test_implicit_run_name_warns_experimental(
+    apify_client_async_patcher: ApifyClientAsyncPatcher, monkeypatch: pytest.MonkeyPatch, method_name: str
+) -> None:
+    """With `auto_memoize_child_runs`, a run started without `run_name` warns that child runs are experimental."""
+    monkeypatch.setenv('APIFY_AUTO_MEMOIZE_CHILD_RUNS', 'true')
+    apify_client_async_patcher.patch('actor', 'start', return_value=make_run('new-run', 'READY'))
+    apify_client_async_patcher.patch('task', 'start', return_value=make_run('new-run', 'READY'))
+    apify_client_async_patcher.patch('run', 'wait_for_finish', return_value=make_run('new-run', 'SUCCEEDED'))
+
+    async with Actor:
+        method = getattr(Actor, method_name)
+        target = 'some-task' if method_name.endswith('_task') else 'some-actor'
+        kwargs = {'logger': None} if method_name in {'call', 'call_task'} else {}
+        with pytest.warns(UserWarning, match='experimental') as warnings:
+            await method(target, {'q': 1}, **kwargs)
+
+    # Only the user warnings count: a `ResourceWarning` from an object of an earlier test can be collected here.
+    assert [warning.filename for warning in warnings if issubclass(warning.category, UserWarning)] == [__file__]
 
 
 async def test_child_runs_warns_experimental() -> None:
@@ -1768,8 +1895,8 @@ async def test_implicit_run_name_starts_new_run_for_different_call(
 ) -> None:
     """With `auto_memoize_child_runs`, a call with another request or with an explicit run name starts a new run."""
     monkeypatch.setenv('APIFY_AUTO_MEMOIZE_CHILD_RUNS', 'true')
-    runs = iter([make_run('first-run', 'READY'), make_run('second-run', 'READY')])
-    apify_client_async_patcher.patch('actor', 'start', replacement_method=lambda *_args, **_kwargs: next(runs))
+    start = Mock(side_effect=[make_run('first-run', 'READY'), make_run('second-run', 'READY')])
+    apify_client_async_patcher.patch('actor', 'start', replacement_method=start)
 
     async with Actor:
         first = await Actor.start('some-actor', {'q': 1})
@@ -1778,8 +1905,18 @@ async def test_implicit_run_name_starts_new_run_for_different_call(
     assert (first.id, second.id) == ('first-run', 'second-run')
 
 
+@pytest.mark.parametrize(
+    ('run_input', 'content_type'),
+    [
+        pytest.param('plain text', None, id='string'),
+        pytest.param({'q': 1}, 'text/plain', id='other content type'),
+    ],
+)
 async def test_implicit_run_name_rejects_input_not_sent_as_json(
-    apify_client_async_patcher: ApifyClientAsyncPatcher, monkeypatch: pytest.MonkeyPatch
+    apify_client_async_patcher: ApifyClientAsyncPatcher,
+    monkeypatch: pytest.MonkeyPatch,
+    run_input: Any,
+    content_type: str | None,
 ) -> None:
     """With `auto_memoize_child_runs`, a call without a name and with an input that is not JSON raises a `TypeError`."""
     monkeypatch.setenv('APIFY_AUTO_MEMOIZE_CHILD_RUNS', 'true')
@@ -1787,7 +1924,7 @@ async def test_implicit_run_name_rejects_input_not_sent_as_json(
 
     async with Actor:
         with pytest.raises(TypeError, match='implicit run name needs a JSON input'):
-            await Actor.start('some-actor', 'plain text')
+            await Actor.start('some-actor', run_input, content_type=content_type)
 
     assert apify_client_async_patcher.calls['actor']['start'] == []
 
@@ -1814,6 +1951,30 @@ async def test_implicit_run_name_resolves_run_recorded_by_earlier_process(
     assert apify_client_async_patcher.calls['actor']['start'] == []
 
 
+async def test_implicit_run_name_of_task_call_waits_for_recorded_run(
+    apify_client_async_patcher: ApifyClientAsyncPatcher, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A task call recorded under an implicit run name by an earlier process is waited for by an identical call."""
+    monkeypatch.setenv('APIFY_AUTO_MEMOIZE_CHILD_RUNS', 'true')
+    checksum = checksum_request(task_id='some-task', run_input={'q': 1})
+    record = {'runId': 'old-run', 'status': 'RUNNING', 'abortWithParent': False, 'checksum': checksum}
+    apify_client_async_patcher.patch('task', 'start', return_value=make_run('new-run', 'READY'))
+    apify_client_async_patcher.patch('run', 'get', return_value=make_run('old-run', 'RUNNING'))
+    apify_client_async_patcher.patch('run', 'wait_for_finish', return_value=make_run('old-run', 'SUCCEEDED'))
+
+    async with Actor:
+        kvs = await Actor.open_key_value_store()
+        await kvs.set_value(CHILD_RUNS_KEY, stored_registry(runs={f'implicit:{checksum}': record}))
+
+    async with Actor:
+        run = await Actor.call_task('some-task', {'q': 1}, logger=None)
+
+    assert run is not None
+    assert run.id == 'old-run'
+    assert run.status == 'SUCCEEDED'
+    assert apify_client_async_patcher.calls['task']['start'] == []
+
+
 async def test_auto_memoize_without_tracking_fails_init(monkeypatch: pytest.MonkeyPatch) -> None:
     """Turning `auto_memoize_child_runs` on with child run tracking off makes the Actor start fail."""
     monkeypatch.setenv('APIFY_AUTO_MEMOIZE_CHILD_RUNS', 'true')
@@ -1834,7 +1995,7 @@ async def test_unnamed_run_with_abort_with_parent_is_aborted_on_aborting(
         [child_run] = await Actor.child_runs()
         apify_event_manager.emit(event=Event.ABORTING, event_data=EventAbortingData())
         await apify_event_manager.wait_for_all_listeners_to_complete()
-        with pytest.raises(RuntimeError, match='being aborted'):
+        with pytest.raises(RuntimeError, match=r'^A child run with `abort_with_parent` was not started'):
             await Actor.start('some-actor', abort_with_parent=True)
 
     assert child_run.abort_with_parent is True
@@ -1877,6 +2038,36 @@ async def test_exit_aborts_marked_child_runs(
     assert abort_kwargs == {'gracefully': True}
 
 
+@pytest.mark.parametrize(
+    'method',
+    [
+        pytest.param('reboot', id='reboot'),
+        pytest.param('metamorph', id='metamorph'),
+    ],
+)
+async def test_exit_after_reboot_or_metamorph_keeps_marked_child_runs(
+    apify_client_async_patcher: ApifyClientAsyncPatcher, method: str
+) -> None:
+    """The exit after a reboot or metamorph does not abort the marked child runs, since the run goes on."""
+    apify_client_async_patcher.patch('actor', 'start', return_value=make_run('marked-run', 'READY'))
+    apify_client_async_patcher.patch('run', 'abort', return_value=make_run('marked-run', 'ABORTING'))
+    apify_client_async_patcher.patch('run', method, return_value=None)
+
+    actor = Actor(exit_process=False)
+    await actor.init()
+    await actor.start('some-actor', abort_with_parent=True)
+    actor.configuration.is_at_home = True
+    actor.configuration.actor_run_id = 'parent-run'
+    if method == 'reboot':
+        await actor.reboot(custom_after_sleep=timedelta(0))
+    else:
+        await actor.metamorph('other-actor', custom_after_sleep=timedelta(0))
+    await actor.exit()
+
+    assert len(apify_client_async_patcher.calls['run'][method]) == 1
+    assert apify_client_async_patcher.calls['run']['abort'] == []
+
+
 async def test_actor_entered_again_after_exit_starts_and_aborts_marked_child_runs(
     apify_client_async_patcher: ApifyClientAsyncPatcher,
 ) -> None:
@@ -1893,6 +2084,22 @@ async def test_actor_entered_again_after_exit_starts_and_aborts_marked_child_run
 
     aborted_run_ids = [args[0].resource_id for args, _ in apify_client_async_patcher.calls['run']['abort']]
     assert aborted_run_ids == ['first-run', 'first-run', 'second-run']
+
+
+async def test_abort_records_the_returned_status(apify_client_async_patcher: ApifyClientAsyncPatcher) -> None:
+    """The status returned by the abort is recorded, so a later exit does not abort a run that already finished."""
+    apify_client_async_patcher.patch('actor', 'start', return_value=make_run('marked-run', 'READY'))
+    apify_client_async_patcher.patch('run', 'abort', return_value=make_run('marked-run', 'ABORTED'))
+
+    async with Actor:
+        await Actor.start('some-actor', abort_with_parent=True)
+
+    async with Actor:
+        kvs = await Actor.open_key_value_store()
+        stored = await kvs.get_value(CHILD_RUNS_KEY)
+
+    assert stored['runs']['run:marked-run']['status'] == 'ABORTED'
+    assert len(apify_client_async_patcher.calls['run']['abort']) == 1
 
 
 async def test_abort_skips_runs_with_terminal_recorded_status(
@@ -1958,6 +2165,33 @@ async def test_exit_stops_waiting_for_slow_child_run_abort(
     assert 'Stopped waiting for the child runs to be aborted with the parent' in caplog.text
 
 
+async def test_aborting_and_exit_share_one_wait_for_slow_child_run_abort(
+    apify_client_async_patcher: ApifyClientAsyncPatcher,
+    apify_event_manager: ApifyEventManager,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The `ABORTING` event and the exit after it share one time limit for the abort, so it is logged once."""
+    monkeypatch.setattr(_child_runs, 'ABORT_WITH_PARENT_TIMEOUT_SECS', 0.1)
+    never_finishes = asyncio.Event()
+
+    async def abort(*_args: Any, **_kwargs: Any) -> Run:
+        await never_finishes.wait()
+        return make_run('new-run', 'ABORTING')
+
+    apify_client_async_patcher.patch('actor', 'start', return_value=make_run('new-run', 'READY'))
+    apify_client_async_patcher.patch('run', 'abort', replacement_method=abort)
+
+    actor = Actor(exit_process=False)
+    await actor.init()
+    await actor.start('some-actor', abort_with_parent=True)
+    apify_event_manager.emit(event=Event.ABORTING, event_data=EventAbortingData())
+    await apify_event_manager.wait_for_all_listeners_to_complete()
+    await asyncio.wait_for(actor.fail(), timeout=10)
+
+    assert caplog.text.count('Stopped waiting for the child runs to be aborted with the parent') == 1
+
+
 @pytest.mark.parametrize(
     ('call_value', 'recorded_value'),
     [
@@ -1981,6 +2215,46 @@ async def test_named_call_abort_with_parent_none_keeps_recorded_value(
         [child_run] = await Actor.child_runs()
 
     assert child_run.abort_with_parent is recorded_value
+
+
+async def test_named_call_with_abort_with_parent_does_not_return_recorded_run_while_aborting(
+    apify_client_async_patcher: ApifyClientAsyncPatcher, apify_event_manager: ApifyEventManager
+) -> None:
+    """Once the child runs are being aborted, a named call marking a recorded run with `abort_with_parent` raises."""
+    apify_client_async_patcher.patch('run', 'get', return_value=make_run('old-run', 'RUNNING'))
+
+    async with Actor:
+        kvs = await Actor.open_key_value_store()
+        record = stored_record('old-run', 'RUNNING', abort_with_parent=False)
+        await kvs.set_value(CHILD_RUNS_KEY, stored_registry({'scrape-eu': record}))
+        await Actor._child_run_registry.load()
+        apify_event_manager.emit(event=Event.ABORTING, event_data=EventAbortingData())
+        await apify_event_manager.wait_for_all_listeners_to_complete()
+        with pytest.raises(RuntimeError, match='was not returned, since this Actor run is being aborted'):
+            await Actor.start('some-actor', run_name='scrape-eu', abort_with_parent=True)
+        [child_run] = await Actor.child_runs()
+
+    assert child_run.abort_with_parent is False
+    assert apify_client_async_patcher.calls['run']['abort'] == []
+
+
+async def test_named_call_with_abort_with_parent_returns_finished_recorded_run_while_aborting(
+    apify_client_async_patcher: ApifyClientAsyncPatcher, apify_event_manager: ApifyEventManager
+) -> None:
+    """Once the child runs are being aborted, a named call with `abort_with_parent` returns a finished recorded run."""
+    apify_client_async_patcher.patch('run', 'get', return_value=make_run('old-run', 'SUCCEEDED'))
+
+    async with Actor:
+        kvs = await Actor.open_key_value_store()
+        record = stored_record('old-run', 'SUCCEEDED', abort_with_parent=False)
+        await kvs.set_value(CHILD_RUNS_KEY, stored_registry({'scrape-eu': record}))
+        await Actor._child_run_registry.load()
+        apify_event_manager.emit(event=Event.ABORTING, event_data=EventAbortingData())
+        await apify_event_manager.wait_for_all_listeners_to_complete()
+        run = await Actor.start('some-actor', run_name='scrape-eu', abort_with_parent=True)
+
+    assert run.id == 'old-run'
+    assert apify_client_async_patcher.calls['run']['abort'] == []
 
 
 @pytest.mark.parametrize(
