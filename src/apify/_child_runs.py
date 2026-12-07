@@ -623,7 +623,9 @@ class ChildRunRegistry:
             RuntimeError: If the parent is exiting.
         """
         # A parent that is about to reboot or metamorph sends no more start requests.
-        await self._starts_allowed.wait()
+        # A start woken by `resume_starts` waits again if another pause began before it ran.
+        while not self._starts_allowed.is_set():
+            await self._starts_allowed.wait()
         if self._is_closed:
             subject = 'A child run' if name is None else f'Child run "{name}"'
             raise RuntimeError(f'{subject} was not started, since this Actor is exiting.')

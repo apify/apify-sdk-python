@@ -2428,6 +2428,29 @@ async def test_paused_starts_send_no_request_until_they_are_resumed() -> None:
     assert run.id == 'new-run'
 
 
+async def test_start_released_by_resume_waits_again_when_starts_are_paused_again() -> None:
+    """A start released by `resume_starts` sends no request when the starts are paused again before it runs."""
+    client = Mock()
+    start_run = AsyncMock(return_value=make_run('new-run', 'READY'))
+
+    async with Actor:
+        registry = ChildRunRegistry()
+        await registry.load()
+        registry.pause_starts()
+        start = asyncio.create_task(
+            registry.find_or_start(name_key('scrape-eu'), checksum='checksum', client=client, start_run=start_run)
+        )
+        await asyncio.sleep(0.05)
+        registry.resume_starts()
+        registry.pause_starts()
+        await asyncio.sleep(0.05)
+        start_run.assert_not_awaited()
+        registry.resume_starts()
+        await asyncio.wait_for(start, timeout=1)
+
+    start_run.assert_awaited_once()
+
+
 async def test_failed_reboot_resumes_child_run_starts(
     apify_client_async_patcher: ApifyClientAsyncPatcher, monkeypatch: pytest.MonkeyPatch
 ) -> None:
