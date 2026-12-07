@@ -428,10 +428,13 @@ class ChildRunRegistry:
             key: Key of the child run.
             run: The run as just returned by the API. Nothing is recorded unless it is the run under `key`.
         """
-        record = self._get_records().get(key)
-        if record is None or record.run_id != run.id or record.status == run.status:
-            return
-        await self._store(key, record.model_copy(update={'status': run.status}))
+        # The record is read under the lock, so a concurrent change to it, e.g. of `abort_with_parent` by a reattach,
+        # is not overwritten.
+        async with self._lock:
+            record = self._get_records().get(key)
+            if record is None or record.run_id != run.id or record.status == run.status:
+                return
+            await self._write(key, record.model_copy(update={'status': run.status}))
 
     async def abort_runs_with_parent(self, client: ApifyClientAsync) -> None:
         """Gracefully abort every recorded run marked `abort_with_parent`, and refuse to start any more of them.
@@ -507,17 +510,18 @@ class ChildRunRegistry:
         A failed store is logged and does not raise, since the run it records may already be started, and a caller that
         retries would start a duplicate. The record stays in memory, and the next change stores it again.
         """
-        records = self._get_records()
-        if not self._enabled:
-            raise RuntimeError('Child run tracking is turned off.')
         async with self._lock:
-            records[key] = record
-            self._warn_if_excessive()
-            try:
-                key_value_store = await _open_default_key_value_store()
-                await key_value_store.set_value(CHILD_RUNS_KEY, self._stored.model_dump(mode='json', by_alias=True))
-            except Exception:
-                logger.exception('Failed to store child run "%s" in the registry, the next change stores it again', key)
+            await self._write(key, record)
+
+    async def _write(self, key: str, record: ChildRunRecord) -> None:
+        """Store `record` under `key`, and the whole registry with it. The caller holds `_lock`."""
+        self._get_records()[key] = record
+        self._warn_if_excessive()
+        try:
+            key_value_store = await _open_default_key_value_store()
+            await key_value_store.set_value(CHILD_RUNS_KEY, self._stored.model_dump(mode='json', by_alias=True))
+        except Exception:
+            logger.exception('Failed to store child run "%s" in the registry, the next change stores it again', key)
 
     def _warn_if_excessive(self) -> None:
         if (

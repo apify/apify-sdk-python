@@ -1712,6 +1712,26 @@ async def test_registry_keeps_unknown_kinds_fields_and_members(
     }
 
 
+async def test_status_update_keeps_concurrent_record_change() -> None:
+    """A status update waiting for the registry lock applies to the record as changed by the holder of the lock."""
+    async with Actor:
+        await record_child_run('scrape-eu', 'old-run')
+        registry = Actor._child_run_registry
+        key = name_key('scrape-eu')
+
+        async with registry._lock:
+            update = asyncio.create_task(registry.update(key, make_run('old-run', 'SUCCEEDED')))
+            await asyncio.sleep(0)
+            records = registry._get_records()
+            records[key] = records[key].model_copy(update={'abort_with_parent': True})
+        await update
+
+        record = registry._get_records()[key]
+
+    assert record.status == 'SUCCEEDED'
+    assert record.abort_with_parent is True
+
+
 async def test_failed_registry_store_does_not_fail_the_start(
     apify_client_async_patcher: ApifyClientAsyncPatcher,
     monkeypatch: pytest.MonkeyPatch,
