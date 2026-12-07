@@ -9,6 +9,8 @@ All notable changes to this project will be documented in this file.
 ### 🚀 Features
 
 - Stream the run log in `Actor.call_task` ([#1275](https://github.com/apify/apify-sdk-python/pull/1275)) ([d5f3665](https://github.com/apify/apify-sdk-python/commit/d5f3665bf1521b9e490674cf9b7bc5cfd5a94f85)) by [@vdusek](https://github.com/vdusek)
+- Track every child run in a registry ([#1270](https://github.com/apify/apify-sdk-python/pull/1270)) ([e5436de](https://github.com/apify/apify-sdk-python/commit/e5436de0dab98aaa68ec7f0c3f672323d344a863)) by [@vdusek](https://github.com/vdusek), closes [#1129](https://github.com/apify/apify-sdk-python/issues/1129)
+- Add implicit run names with `auto_memoize_child_runs` ([#1249](https://github.com/apify/apify-sdk-python/pull/1249)) ([f0a4542](https://github.com/apify/apify-sdk-python/commit/f0a4542f054a9abe93b19579e3bfbd2fabc13636)) by [@vdusek](https://github.com/vdusek), closes [#1127](https://github.com/apify/apify-sdk-python/issues/1127)
 
 ### 🐛 Bug Fixes
 

@@ -1,14 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
-import itertools
 import json
 import math
-from contextlib import asynccontextmanager, suppress
 from datetime import timedelta
 from logging import getLogger
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from weakref import WeakValueDictionary
 
 from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, ValidationError, model_serializer
@@ -64,7 +63,7 @@ EXCESSIVE_CHILD_RUNS_THRESHOLD = 50
 
 
 def run_key(run_id: str) -> str:
-    """Return the registry key of a child run started without a run name."""
+    """Return the registry key of a child run started without an explicit or implicit run name."""
     return f'run:{run_id}'
 
 
@@ -102,7 +101,7 @@ class ChildRunRecord(BaseModel):
     """Whether the run is aborted when this Actor run is gracefully aborted."""
 
     checksum: str | None = None
-    """SHA-256 of the request a named run was started with. `None` for a run started without a run name."""
+    """SHA-256 of the request a run with an explicit or implicit run name was started with, `None` for any other run."""
 
     @model_serializer(mode='wrap')
     def _serialize(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -226,8 +225,16 @@ def _to_json_input(run_input: Any, content_type: str | None) -> Any:
     """
     if content_type and 'application/json' not in content_type.lower():
         raise TypeError(f'the content type of the input is {content_type!r}')
-    if isinstance(run_input, (str, bytes, bytearray)) or StreamedRequestBody.is_streamable(run_input):
+    if StreamedRequestBody.is_streamable(run_input):
         raise TypeError(f'the input is a {type(run_input).__name__}')
+    if isinstance(run_input, (str, bytes, bytearray)):
+        # The client sends a string or bytes input as it is, so it is JSON only under a JSON content type.
+        if not content_type:
+            raise TypeError(f'the input is a {type(run_input).__name__}')
+        try:
+            return json.loads(run_input)
+        except ValueError as exc:
+            raise TypeError(f'the input is not valid JSON ({exc})') from exc
     serialized = json.dumps(run_input, ensure_ascii=False, allow_nan=False, default=str)
     return json.loads(serialized)
 
@@ -393,10 +400,17 @@ class ChildRunRegistry:
         self._clients: dict[str, ApifyClientAsync] = {}
         """Client the run under each key was last started or looked up with. Lost with the process."""
         self._abort_task: asyncio.Task[None] | None = None
-        """Aborts the runs marked `abort_with_parent`. Once it exists, no new run marked `abort_with_parent` starts."""
+        """Waits for the abort of the runs marked `abort_with_parent`, up to `ABORT_WITH_PARENT_TIMEOUT_SECS`. Once it
+        exists, no run is started or newly marked with `abort_with_parent`."""
+        self._abort_requests_task: asyncio.Task[None] | None = None
+        """Sends the abort requests. It goes on after the wait for it times out."""
+        self._marking_locks: set[asyncio.Lock] = set()
+        """Locks held by the calls that can record a run marked `abort_with_parent`. The abort waits for them."""
+        self._abort_generation = 0
+        """Counts the `reset_abort` calls. An abort that outlives a reset aborts no runs, since the runs it would read
+        belong to the next entry of the Actor."""
         self._abort_started = asyncio.Event()
         """Set once the abort begins, to wake up the starts that wait for account resources."""
-        self._start_ids = itertools.count()
         self._warned_excessive_runs = False
         self._starts_in_flight = 0
         """Number of start requests that are sent and whose runs are not recorded yet."""
@@ -445,12 +459,13 @@ class ChildRunRegistry:
 
         Raises:
             ValueError: If the run recorded under `key` was started with a different request.
-            RuntimeError: If a new run with `abort_with_parent` would start while this Actor run is being aborted or
-                is exiting, or a new run would have to wait for account resources while it is being aborted.
+            RuntimeError: If this Actor run is being aborted or is exiting, and `abort_with_parent` is set for a new
+                run, or for a recorded active run that is not marked yet, or a new run would have to wait for account
+                resources while this Actor run is being aborted. No run is started or returned.
         """
         # Errors name the run by the `run_name` the caller passed, not by its key.
         name = run_name_from_key(key) or key
-        async with self._key_locks.setdefault(key, asyncio.Lock()):
+        async with self._hold(self._key_locks.setdefault(key, asyncio.Lock()), marks=bool(abort_with_parent)):
             record = self._get_records().get(key)
 
             if record is not None:
@@ -463,10 +478,18 @@ class ChildRunRegistry:
                 run = await _get_recorded_run(client.run(record.run_id))
 
                 if run is not None:
-                    logger.info('Reattaching to child run "%s"', key, extra={'run_id': run.id, 'status': run.status})
                     # A status that `update()` recorded during the lookup is at least as recent as the looked-up one.
                     current_record = self._get_records()[key]
                     status = run.status if current_record is record else current_record.status
+                    # A run marked only now could be missed by an abort that has read the records already. A finished
+                    # run needs no abort.
+                    marks_run = (
+                        bool(abort_with_parent)
+                        and not current_record.abort_with_parent
+                        and status not in TERMINAL_RUN_STATUSES
+                    )
+                    self._check_not_aborting(name, abort_with_parent=marks_run, action='returned')
+                    logger.info('Reattaching to child run "%s"', key, extra={'run_id': run.id, 'status': run.status})
                     update: dict[str, Any] = {'status': status}
                     if abort_with_parent is not None:
                         update['abort_with_parent'] = abort_with_parent
@@ -509,7 +532,7 @@ class ChildRunRegistry:
         abort_with_parent: bool = False,
         wait_for_resources: bool | timedelta = False,
     ) -> tuple[Run, str]:
-        """Start a run without a run name and record it.
+        """Start a run without an explicit or implicit run name and record it.
 
         Args:
             client: Client the run is started with.
@@ -525,9 +548,9 @@ class ChildRunRegistry:
             RuntimeError: If `abort_with_parent` is set and this Actor run is being aborted or is exiting, or the
                 start would have to wait for account resources while it is being aborted. No run is started.
         """
-        # The lock under a key of its own lets an abort of the child runs wait until the start is recorded.
-        async with self._key_locks.setdefault(f'start:{next(self._start_ids)}', asyncio.Lock()):
-            self._check_not_aborting('new child run', abort_with_parent=abort_with_parent)
+        # The lock lets an abort of the child runs wait until the start is recorded.
+        async with self._hold(asyncio.Lock(), marks=abort_with_parent):
+            self._check_not_aborting(None, abort_with_parent=abort_with_parent)
 
             async def record_run(run: Run) -> str:
                 key = run_key(run.id)
@@ -536,14 +559,14 @@ class ChildRunRegistry:
                 return key
 
             run, key = await self._start_with_retries(
-                'new child run', start_run=start_run, record_run=record_run, wait_for_resources=wait_for_resources
+                None, start_run=start_run, record_run=record_run, wait_for_resources=wait_for_resources
             )
             self._clients[key] = client
             return run, key
 
     async def _start_with_retries(
         self,
-        name: str,
+        name: str | None,
         *,
         start_run: Callable[[], Awaitable[Run]],
         record_run: Callable[[Run], Awaitable[str]],
@@ -573,11 +596,11 @@ class ChildRunRegistry:
             else:
                 return run, key
 
-    async def _wait_for_resources(self, name: str, exc: ApifyApiError, deadline: float | None) -> None:
+    async def _wait_for_resources(self, name: str | None, exc: ApifyApiError, deadline: float | None) -> None:
         """Wait before the next attempt to start a run that the API rejected for lack of account resources.
 
         Args:
-            name: Name of the child run for the log and errors.
+            name: Name of the child run for the log and errors, or `None` for a run without a name.
             exc: The error of the rejected start.
             deadline: Event loop time at which the retrying stops, or `None` to retry until the run starts.
 
@@ -592,18 +615,18 @@ class ChildRunRegistry:
                 raise exc
             delay = min(delay, remaining)
 
+        run_label = 'a child run' if name is None else f'child run "{name}"'
         if not self._abort_started.is_set():
-            logger.info(
-                'Not enough resources to start child run "%s", retrying in %.3g s: %s', name, delay, exc.message
-            )
+            logger.info('Not enough resources to start %s, retrying in %.3g s: %s', run_label, delay, exc.message)
             try:
                 await asyncio.wait_for(self._abort_started.wait(), delay)
             except TimeoutError:
                 return
 
-        # The parent is killed soon, and its abort waits for the lock of this start.
+        # The parent is killed soon, and its abort can wait for the lock of this start.
+        subject = 'A child run' if name is None else f'Child run "{name}"'
         raise RuntimeError(
-            f'Child run "{name}" was not started, since this Actor run is being aborted and the account lacks the '
+            f'{subject} was not started, since this Actor run is being aborted and the account lacks the '
             'resources for the run.'
         ) from exc
 
@@ -645,49 +668,71 @@ class ChildRunRegistry:
         """Abort every run marked `abort_with_parent`, and refuse to start any more of them.
 
         Each recorded run with an active status gets one graceful abort request, all in parallel, including the runs
-        recorded by earlier processes of this Actor run and the starts in flight once they are recorded. A failure to
-        abort one run is logged and does not stop the others. Waiting stops after `ABORT_WITH_PARENT_TIMEOUT_SECS`.
-        A later call waits for the abort that the first call began.
+        recorded by earlier processes of this Actor run and the starts in flight once they are recorded. The status each
+        request returns is recorded. A failure to abort one run is logged and does not stop the others. Waiting stops
+        `ABORT_WITH_PARENT_TIMEOUT_SECS` after the first call, and a later call waits only for what is left of that
+        time.
 
         Args:
             client: Client used for a key not started or looked up in this process, e.g. one recorded by an earlier
                 process of this Actor run.
         """
         if self._abort_task is None:
-            self._abort_task = asyncio.create_task(self._abort_runs_with_parent(client))
+            self._abort_task = asyncio.create_task(self._wait_for_abort_requests(client))
             self._abort_started.set()
             # The calls that wait for the concurrency limit hold the locks that the abort waits for, and give up now.
             self._capacity_changed.set()
+        # A caller that is cancelled does not cancel the wait of the others.
+        await asyncio.shield(self._abort_task)
+
+    def reset_abort(self) -> None:
+        """Let runs with `abort_with_parent` start again, and let the next abort send its requests.
+
+        An abort still waiting for a marked start sends no requests. The Actor calls this once it has exited, so that
+        it can be entered again in the same process.
+        """
+        self._abort_task = None
+        self._abort_generation += 1
+        self._abort_started.clear()
+
+    async def _wait_for_abort_requests(self, default_client: ApifyClientAsync) -> None:
+        self._abort_requests_task = asyncio.create_task(self._abort_runs_with_parent(default_client))
         try:
-            await asyncio.wait_for(asyncio.shield(self._abort_task), ABORT_WITH_PARENT_TIMEOUT_SECS)
+            await asyncio.wait_for(asyncio.shield(self._abort_requests_task), ABORT_WITH_PARENT_TIMEOUT_SECS)
         except TimeoutError:
             logger.warning(
                 'Stopped waiting for the child runs to be aborted with the parent after %d s',
                 ABORT_WITH_PARENT_TIMEOUT_SECS,
             )
 
-    def reset_abort(self) -> None:
-        """Let runs with `abort_with_parent` start again, and let the next abort send its requests.
-
-        The Actor calls this once it has exited, so that it can be entered again in the same process.
-        """
-        self._abort_task = None
-        self._abort_started.clear()
-
     async def _abort_runs_with_parent(self, default_client: ApifyClientAsync) -> None:
+        generation = self._abort_generation
         # The abort can begin before the Actor has loaded the registry.
         await self._loaded.wait()
         # Tracking is off, or the Actor failed to load the registry, so it knows no runs to abort.
         if self._records is None:
             return
-        # The starts in flight hold their locks until their runs are recorded.
-        await asyncio.gather(*(self._wait_for_lock(lock) for lock in list(self._key_locks.values())))
+        # The marked starts in flight hold their locks until their runs are recorded.
+        await asyncio.gather(*(self._wait_for_lock(lock) for lock in list(self._marking_locks)))
+        if generation != self._abort_generation:
+            return
         marked = [
             (key, record)
             for key, record in self._records.items()
             if record.abort_with_parent and record.status not in TERMINAL_RUN_STATUSES
         ]
         await asyncio.gather(*(self._abort(key, record, default_client) for key, record in marked))
+
+    @contextlib.asynccontextmanager
+    async def _hold(self, lock: asyncio.Lock, *, marks: bool) -> AsyncGenerator[None]:
+        """Hold `lock`, and let the abort wait for it if the call can record a run marked `abort_with_parent`."""
+        async with lock:
+            if marks:
+                self._marking_locks.add(lock)
+            try:
+                yield
+            finally:
+                self._marking_locks.discard(lock)
 
     @staticmethod
     async def _wait_for_lock(lock: asyncio.Lock) -> None:
@@ -705,9 +750,10 @@ class ChildRunRegistry:
         else:
             if run.status in _ABORTED_STATUSES:
                 logger.info('Aborted child run "%s" with the parent', key, extra={'run_id': record.run_id})
+            await self.update(key, run)
 
-    @asynccontextmanager
-    async def _start_in_flight(self, name: str) -> AsyncGenerator[None]:
+    @contextlib.asynccontextmanager
+    async def _start_in_flight(self, name: str | None) -> AsyncGenerator[None]:
         """Count a start from the moment its request is sent until its run is recorded.
 
         The start first waits for the concurrency limit. A parent that is about to reboot or metamorph holds the start
@@ -722,7 +768,8 @@ class ChildRunRegistry:
             await self._starts_allowed.wait()
             await self._wait_for_capacity(name)
             if self._is_closed:
-                raise RuntimeError(f'Child run "{name}" was not started, since this Actor is exiting.')
+                subject = 'A child run' if name is None else f'Child run "{name}"'
+                raise RuntimeError(f'{subject} was not started, since this Actor is exiting.')
             # A reboot or metamorph may have begun during the wait for the concurrency limit.
             if self._starts_allowed.is_set():
                 break
@@ -737,7 +784,7 @@ class ChildRunRegistry:
                 self._no_starts_in_flight.set()
             self._capacity_changed.set()
 
-    async def _wait_for_capacity(self, name: str) -> None:
+    async def _wait_for_capacity(self, name: str | None) -> None:
         """Wait until fewer child runs than the concurrency limit are active.
 
         The active runs are the recorded runs with an active status and the starts in flight. A recorded status
@@ -750,6 +797,7 @@ class ChildRunRegistry:
         if self._max_concurrent_runs is None:
             return
 
+        subject = 'A child run' if name is None else f'Child run "{name}"'
         async with self._admission_lock:
             is_waiting = False
             while True:
@@ -760,17 +808,15 @@ class ChildRunRegistry:
                     continue
                 if self._abort_task is not None:
                     raise RuntimeError(
-                        f'Child run "{name}" was not started, since this Actor run is being aborted and the limit of '
+                        f'{subject} was not started, since this Actor run is being aborted and the limit of '
                         f'{self._max_concurrent_runs} concurrent child runs is reached.'
                     )
                 if not is_waiting:
                     is_waiting = True
-                    logger.info(
-                        'Child run "%s" is waiting, since %d child runs are active', name, self._max_concurrent_runs
-                    )
+                    logger.info('%s is waiting, since %d child runs are active', subject, self._max_concurrent_runs)
                 self._capacity_changed.clear()
                 # Wake up without a change as well, to fetch the runs whose status got stale.
-                with suppress(TimeoutError):
+                with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(self._capacity_changed.wait(), STATUS_MAX_AGE_SECS)
 
     def _count_active(self) -> int:
@@ -869,11 +915,14 @@ class ChildRunRegistry:
                 STARTS_IN_FLIGHT_TIMEOUT_SECS,
             )
 
-    def _check_not_aborting(self, name: str, *, abort_with_parent: bool) -> None:
+    def _check_not_aborting(
+        self, name: str | None, *, abort_with_parent: bool, action: Literal['started', 'returned'] = 'started'
+    ) -> None:
         if abort_with_parent and self._abort_task is not None:
+            subject = 'A child run' if name is None else f'Child run "{name}"'
             raise RuntimeError(
-                f'Child run "{name}" with `abort_with_parent` was not started, since this Actor run is being aborted '
-                'or is exiting.'
+                f'{subject} with `abort_with_parent` was not {action}, since this Actor run is being aborted or is '
+                'exiting.'
             )
 
     async def load(self) -> None:
