@@ -2036,6 +2036,33 @@ async def test_exit_stops_waiting_for_slow_child_run_abort(
     assert 'Stopped waiting for the child runs to be aborted with the parent' in caplog.text
 
 
+async def test_aborting_and_exit_share_one_wait_for_slow_child_run_abort(
+    apify_client_async_patcher: ApifyClientAsyncPatcher,
+    apify_event_manager: ApifyEventManager,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The `ABORTING` event and the exit after it share one time limit for the abort, so it is logged once."""
+    monkeypatch.setattr(_child_runs, 'ABORT_WITH_PARENT_TIMEOUT_SECS', 0.1)
+    never_finishes = asyncio.Event()
+
+    async def abort(*_args: Any, **_kwargs: Any) -> Run:
+        await never_finishes.wait()
+        return make_run('new-run', 'ABORTING')
+
+    apify_client_async_patcher.patch('actor', 'start', return_value=make_run('new-run', 'READY'))
+    apify_client_async_patcher.patch('run', 'abort', replacement_method=abort)
+
+    actor = Actor(exit_process=False)
+    await actor.init()
+    await actor.start('some-actor', abort_with_parent=True)
+    apify_event_manager.emit(event=Event.ABORTING, event_data=EventAbortingData())
+    await apify_event_manager.wait_for_all_listeners_to_complete()
+    await asyncio.wait_for(actor.fail(), timeout=10)
+
+    assert caplog.text.count('Stopped waiting for the child runs to be aborted with the parent') == 1
+
+
 @pytest.mark.parametrize(
     ('call_value', 'recorded_value'),
     [

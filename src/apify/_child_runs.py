@@ -352,8 +352,10 @@ class ChildRunRegistry:
         self._clients: dict[str, ApifyClientAsync] = {}
         """Client the run under each key was last started or looked up with. Lost with the process."""
         self._abort_task: asyncio.Task[None] | None = None
-        """Aborts the runs marked `abort_with_parent`. Once it exists, no run is started or newly marked with
-        `abort_with_parent`."""
+        """Waits for the abort of the runs marked `abort_with_parent`, up to `ABORT_WITH_PARENT_TIMEOUT_SECS`. Once it
+        exists, no run is started or newly marked with `abort_with_parent`."""
+        self._abort_requests_task: asyncio.Task[None] | None = None
+        """Sends the abort requests. It goes on after the wait for it times out."""
         self._start_ids = itertools.count()
         self._warned_excessive_runs = False
 
@@ -510,22 +512,17 @@ class ChildRunRegistry:
 
         Each recorded run with an active status gets one graceful abort request, all in parallel, including the runs
         recorded by earlier processes of this Actor run and the starts in flight once they are recorded. A failure to
-        abort one run is logged and does not stop the others. Waiting stops after `ABORT_WITH_PARENT_TIMEOUT_SECS`.
-        A later call waits for the abort that the first call began.
+        abort one run is logged and does not stop the others. Waiting stops `ABORT_WITH_PARENT_TIMEOUT_SECS` after
+        the first call, and a later call waits only for what is left of that time.
 
         Args:
             client: Client used for a key not started or looked up in this process, e.g. one recorded by an earlier
                 process of this Actor run.
         """
         if self._abort_task is None:
-            self._abort_task = asyncio.create_task(self._abort_runs_with_parent(client))
-        try:
-            await asyncio.wait_for(asyncio.shield(self._abort_task), ABORT_WITH_PARENT_TIMEOUT_SECS)
-        except TimeoutError:
-            logger.warning(
-                'Stopped waiting for the child runs to be aborted with the parent after %d s',
-                ABORT_WITH_PARENT_TIMEOUT_SECS,
-            )
+            self._abort_task = asyncio.create_task(self._wait_for_abort_requests(client))
+        # A caller that is cancelled does not cancel the wait of the others.
+        await asyncio.shield(self._abort_task)
 
     def reset_abort(self) -> None:
         """Let runs with `abort_with_parent` start again, and let the next abort send its requests.
@@ -533,6 +530,16 @@ class ChildRunRegistry:
         The Actor calls this once it has exited, so that it can be entered again in the same process.
         """
         self._abort_task = None
+
+    async def _wait_for_abort_requests(self, default_client: ApifyClientAsync) -> None:
+        self._abort_requests_task = asyncio.create_task(self._abort_runs_with_parent(default_client))
+        try:
+            await asyncio.wait_for(asyncio.shield(self._abort_requests_task), ABORT_WITH_PARENT_TIMEOUT_SECS)
+        except TimeoutError:
+            logger.warning(
+                'Stopped waiting for the child runs to be aborted with the parent after %d s',
+                ABORT_WITH_PARENT_TIMEOUT_SECS,
+            )
 
     async def _abort_runs_with_parent(self, default_client: ApifyClientAsync) -> None:
         # The abort can begin before the Actor has loaded the registry.
