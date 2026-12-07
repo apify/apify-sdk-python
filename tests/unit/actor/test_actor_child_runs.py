@@ -99,8 +99,7 @@ def registry_keys() -> list[str]:
 async def named_child_runs() -> dict[str, ChildRunClient]:
     """Return the clients from `Actor.child_runs()` of the runs started with a run name, by that name."""
     child_runs = await Actor.child_runs()
-    keyed_child_runs = zip(registry_keys(), child_runs, strict=True)
-    return {key.removeprefix('name:'): client for key, client in keyed_child_runs if key.startswith('name:')}
+    return {client.run_name: client for client in child_runs if client.run_name is not None}
 
 
 @pytest.fixture
@@ -995,6 +994,7 @@ async def test_child_runs_includes_runs_recorded_before_init() -> None:
         keys = registry_keys()
 
     assert [client.resource_id for client in child_runs] == ['eu-run', 'us-run', 'other-run']
+    assert [client.run_name for client in child_runs] == ['scrape-eu', 'scrape-us', None]
     assert keys == ['name:scrape-eu', 'name:scrape-us', 'run:other-run']
 
 

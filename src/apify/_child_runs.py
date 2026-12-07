@@ -54,6 +54,12 @@ def name_key(run_name: str) -> str:
     return f'name:{run_name}'
 
 
+def run_name_from_key(key: str) -> str | None:
+    """Return the run name in a registry key, or `None` for a key of another kind."""
+    kind, _, value = key.partition(':')
+    return value if kind == 'name' else None
+
+
 class ChildRunRecord(BaseModel):
     """A child run as recorded in the child run registry of this Actor run.
 
@@ -87,16 +93,23 @@ class ChildRunRecord(BaseModel):
 class ChildRunClient(RunClientAsync):
     """Client for a child run of this Actor run, as returned by `Actor.child_runs()`."""
 
-    def __init__(self, run_client: RunClientAsync, *, abort_with_parent: bool) -> None:
+    def __init__(self, run_client: RunClientAsync, *, run_name: str | None, abort_with_parent: bool) -> None:
         """Create the client from a client for the same run, with the settings of the API client that made it.
 
         Args:
             run_client: Client for the run, e.g. from `ApifyClientAsync.run()`.
+            run_name: The run name of the call that recorded the run, or `None` for a run started without one.
             abort_with_parent: Whether the run is aborted together with this Actor run.
         """
         # The state of a resource client comes from the private settings of the API client, so it is copied.
         vars(self).update(vars(run_client))
+        self._run_name = run_name
         self._abort_with_parent = abort_with_parent
+
+    @property
+    def run_name(self) -> str | None:
+        """The run name of the call that recorded the run, or `None` for a run started without one."""
+        return self._run_name
 
     @property
     def abort_with_parent(self) -> bool:
@@ -418,7 +431,10 @@ class ChildRunRegistry:
         child_runs: list[ChildRunClient] = []
         for key, record in self._get_records().items():
             run_client = self._clients.get(key, default_client).run(record.run_id)
-            child_runs.append(ChildRunClient(run_client, abort_with_parent=record.abort_with_parent))
+            child_run = ChildRunClient(
+                run_client, run_name=run_name_from_key(key), abort_with_parent=record.abort_with_parent
+            )
+            child_runs.append(child_run)
         return child_runs
 
     async def update(self, key: str, run: Run) -> None:
