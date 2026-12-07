@@ -45,7 +45,7 @@ EXCESSIVE_CHILD_RUNS_THRESHOLD = 50
 
 
 def run_key(run_id: str) -> str:
-    """Return the registry key of a child run started without a run name."""
+    """Return the registry key of a child run started without an explicit or implicit run name."""
     return f'run:{run_id}'
 
 
@@ -83,7 +83,7 @@ class ChildRunRecord(BaseModel):
     """Whether the run is aborted when this Actor run is gracefully aborted."""
 
     checksum: str | None = None
-    """SHA-256 of the request a named run was started with. `None` for a run started without a run name."""
+    """SHA-256 of the request a run with an explicit or implicit run name was started with, `None` for any other run."""
 
     @model_serializer(mode='wrap')
     def _serialize(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -430,7 +430,7 @@ class ChildRunRegistry:
             return run, True
 
     async def record(self, run: Run, *, client: ApifyClientAsync) -> str:
-        """Record a run started without a run name.
+        """Record a run started without an explicit or implicit run name.
 
         Args:
             run: The run as returned by the start request.
