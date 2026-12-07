@@ -86,8 +86,9 @@ _ensure_context = ensure_context('_active')
 
 def _warn_child_runs_experimental() -> None:
     warnings.warn(
-        'Child run features (`run_name`, `abort_with_parent` and `Actor.child_runs()`) are experimental. Their '
-        'behavior and interface may change in future versions.',
+        'Child run features (`run_name`, `abort_with_parent`, `Actor.child_runs()` and '
+        '`Configuration.auto_memoize_child_runs`) are experimental. Their behavior and interface may change in future '
+        'versions.',
         UserWarning,
         # This helper, the SDK method, and its `ensure_context` wrapper sit between the warning and the caller.
         stacklevel=4,
@@ -1200,7 +1201,7 @@ class _ActorType:
         """
         self._check_child_run_options(run_name=run_name, abort_with_parent=abort_with_parent)
 
-        if run_name is not None:
+        if run_name is not None or self.configuration.auto_memoize_child_runs:
             _warn_child_runs_experimental()
 
         if max_items is not None:
@@ -1401,7 +1402,7 @@ class _ActorType:
         """
         self._check_child_run_options(run_name=run_name, abort_with_parent=abort_with_parent)
 
-        if run_name is not None:
+        if run_name is not None or self.configuration.auto_memoize_child_runs:
             _warn_child_runs_experimental()
 
         if max_items is not None:
@@ -1634,7 +1635,7 @@ class _ActorType:
         """
         self._check_child_run_options(run_name=run_name, abort_with_parent=abort_with_parent)
 
-        if run_name is not None:
+        if run_name is not None or self.configuration.auto_memoize_child_runs:
             _warn_child_runs_experimental()
 
         if max_items is not None:
@@ -1736,7 +1737,7 @@ class _ActorType:
         """
         self._check_child_run_options(run_name=run_name, abort_with_parent=abort_with_parent)
 
-        if run_name is not None:
+        if run_name is not None or self.configuration.auto_memoize_child_runs:
             _warn_child_runs_experimental()
 
         if max_items is not None:
