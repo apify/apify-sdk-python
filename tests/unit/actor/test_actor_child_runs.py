@@ -1818,8 +1818,18 @@ async def test_implicit_run_name_starts_new_run_for_different_call(
     assert (first.id, second.id) == ('first-run', 'second-run')
 
 
+@pytest.mark.parametrize(
+    ('run_input', 'content_type'),
+    [
+        pytest.param('plain text', None, id='string'),
+        pytest.param({'q': 1}, 'text/plain', id='other content type'),
+    ],
+)
 async def test_implicit_run_name_rejects_input_not_sent_as_json(
-    apify_client_async_patcher: ApifyClientAsyncPatcher, monkeypatch: pytest.MonkeyPatch
+    apify_client_async_patcher: ApifyClientAsyncPatcher,
+    monkeypatch: pytest.MonkeyPatch,
+    run_input: Any,
+    content_type: str | None,
 ) -> None:
     """With `auto_memoize_child_runs`, a call without a name and with an input that is not JSON raises a `TypeError`."""
     monkeypatch.setenv('APIFY_AUTO_MEMOIZE_CHILD_RUNS', 'true')
@@ -1827,7 +1837,7 @@ async def test_implicit_run_name_rejects_input_not_sent_as_json(
 
     async with Actor:
         with pytest.raises(TypeError, match='implicit run name needs a JSON input'):
-            await Actor.start('some-actor', 'plain text')
+            await Actor.start('some-actor', run_input, content_type=content_type)
 
     assert apify_client_async_patcher.calls['actor']['start'] == []
 
@@ -1852,6 +1862,30 @@ async def test_implicit_run_name_resolves_run_recorded_by_earlier_process(
     assert run.id == 'old-run'
     assert run.status == 'SUCCEEDED'
     assert apify_client_async_patcher.calls['actor']['start'] == []
+
+
+async def test_implicit_run_name_of_task_call_waits_for_recorded_run(
+    apify_client_async_patcher: ApifyClientAsyncPatcher, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A task call recorded under an implicit run name by an earlier process is waited for by an identical call."""
+    monkeypatch.setenv('APIFY_AUTO_MEMOIZE_CHILD_RUNS', 'true')
+    checksum = checksum_request(task_id='some-task', run_input={'q': 1})
+    record = {'runId': 'old-run', 'status': 'RUNNING', 'abortWithParent': False, 'checksum': checksum}
+    apify_client_async_patcher.patch('task', 'start', return_value=make_run('new-run', 'READY'))
+    apify_client_async_patcher.patch('run', 'get', return_value=make_run('old-run', 'RUNNING'))
+    apify_client_async_patcher.patch('run', 'wait_for_finish', return_value=make_run('old-run', 'SUCCEEDED'))
+
+    async with Actor:
+        kvs = await Actor.open_key_value_store()
+        await kvs.set_value(CHILD_RUNS_KEY, stored_registry(runs={f'implicit:{checksum}': record}))
+
+    async with Actor:
+        run = await Actor.call_task('some-task', {'q': 1}, logger=None)
+
+    assert run is not None
+    assert run.id == 'old-run'
+    assert run.status == 'SUCCEEDED'
+    assert apify_client_async_patcher.calls['task']['start'] == []
 
 
 async def test_auto_memoize_without_tracking_fails_init(monkeypatch: pytest.MonkeyPatch) -> None:
