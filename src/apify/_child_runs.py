@@ -292,8 +292,9 @@ async def _get_recorded_run(run_client: RunClientAsync) -> Run | None:
 class ChildRunRegistry:
     """Records every child run of this Actor run, so that a migration, reboot, or resurrection of it keeps them.
 
-    The registry is kept in the default key-value store under the `APIFY_ACTOR_CHILD_RUNS` key, and every change is
-    stored right away. A failed store is logged, and the next change stores the registry again. A hard kill of the
+    The registry is kept in the default key-value store under the `APIFY_ACTOR_CHILD_RUNS` key. Every change is stored
+    once the write in progress finishes, together with the other changes made until then. A failed write is logged,
+    and the next change stores the registry again. A hard kill of the
     parent between the platform starting the child and that write can still orphan the child, since nothing but the
     platform knows about it.
     """
@@ -313,7 +314,11 @@ class ChildRunRegistry:
         self._loaded = asyncio.Event()
         """Set once the Actor has read the records from the key-value store, or has failed to."""
         self._lock = asyncio.Lock()
-        """Guards loading the records and storing them."""
+        """Guards loading the registry and writing it."""
+        self._change_count = 0
+        """Number of changes made to the records in this process."""
+        self._written_change_count = 0
+        """Number of changes included in the last write of the registry that started."""
         self._key_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         """Serializes `find_or_start` per key. A lock is dropped once no call under its key holds it."""
         self._clients: dict[str, ApifyClientAsync] = {}
@@ -444,13 +449,10 @@ class ChildRunRegistry:
             key: Key of the child run.
             run: The run as just returned by the API. Nothing is recorded unless it is the run under `key`.
         """
-        # The record is read under the lock, so a concurrent change to it, e.g. of `abort_with_parent` by a reattach,
-        # is not overwritten.
-        async with self._lock:
-            record = self._get_records().get(key)
-            if record is None or record.run_id != run.id or record.status == run.status:
-                return
-            await self._write(key, record.model_copy(update={'status': run.status}))
+        record = self._get_records().get(key)
+        if record is None or record.run_id != run.id or record.status == run.status:
+            return
+        await self._store(key, record.model_copy(update={'status': run.status}))
 
     async def abort_runs_with_parent(self, client: ApifyClientAsync) -> None:
         """Gracefully abort every recorded run marked `abort_with_parent`, and refuse to start any more of them.
@@ -521,23 +523,31 @@ class ChildRunRegistry:
         return self._records
 
     async def _store(self, key: str, record: ChildRunRecord) -> None:
-        """Store `record` under `key`, and the whole registry with it.
+        """Put `record` under `key`, and store the registry.
 
-        A failed store is logged and does not raise, since the run it records may already be started, and a caller that
+        The record is put in place before the first `await`, so a caller that reads a record and stores a changed copy
+        of it undoes no concurrent change. The registry is written once the write in progress finishes, and the changes
+        made until then are written together.
+
+        A failed write is logged and does not raise, since the run it records may already be started, and a caller that
         retries would start a duplicate. The record stays in memory, and the next change stores it again.
         """
-        async with self._lock:
-            await self._write(key, record)
-
-    async def _write(self, key: str, record: ChildRunRecord) -> None:
-        """Store `record` under `key`, and the whole registry with it. The caller holds `_lock`."""
         self._get_records()[key] = record
         self._warn_if_excessive()
-        try:
-            key_value_store = await _open_default_key_value_store()
-            await key_value_store.set_value(CHILD_RUNS_KEY, self._stored.model_dump(mode='json', by_alias=True))
-        except Exception:
-            logger.exception('Failed to store child run "%s" in the registry, the next change stores it again', key)
+        self._change_count += 1
+        change = self._change_count
+
+        async with self._lock:
+            # A write that started after this change has written it.
+            if self._written_change_count >= change:
+                return
+            self._written_change_count = self._change_count
+            registry = self._stored.model_dump(mode='json', by_alias=True)
+            try:
+                key_value_store = await _open_default_key_value_store()
+                await key_value_store.set_value(CHILD_RUNS_KEY, registry)
+            except Exception:
+                logger.exception('Failed to store the child run registry, the next change stores it again')
 
     def _warn_if_excessive(self) -> None:
         if (

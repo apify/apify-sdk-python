@@ -1713,7 +1713,7 @@ async def test_registry_keeps_unknown_kinds_fields_and_members(
 
 
 async def test_status_update_keeps_concurrent_record_change() -> None:
-    """A status update waiting for the registry lock applies to the record as changed by the holder of the lock."""
+    """A status update that waits for a registry write in progress keeps a change of the record made meanwhile."""
     async with Actor:
         await record_child_run('scrape-eu', 'old-run')
         registry = Actor._child_run_registry
@@ -1748,7 +1748,21 @@ async def test_failed_registry_store_does_not_fail_the_start(
 
     assert run.id == 'new-run'
     assert keys == ['run:new-run']
-    assert 'Failed to store child run "run:new-run" in the registry' in caplog.text
+    assert 'Failed to store the child run registry' in caplog.text
+
+
+async def test_changes_during_a_registry_write_are_written_together(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The records stored while a registry write is in progress are written together, in one more write."""
+    async with Actor:
+        registry = Actor._child_run_registry
+        kvs = await Actor.open_key_value_store()
+        set_value = AsyncMock(wraps=kvs.set_value)
+        monkeypatch.setattr(kvs, 'set_value', set_value)
+        runs = [make_run(f'run-{index}', 'READY') for index in range(5)]
+        await asyncio.gather(*(registry.record(run, client=Actor.apify_client) for run in runs))
+
+    written_keys = [list(call.args[1]['runs']) for call in set_value.call_args_list]
+    assert written_keys == [['run:run-0'], [f'run:run-{index}' for index in range(5)]]
 
 
 async def test_next_change_stores_the_record_of_a_failed_store_again(
