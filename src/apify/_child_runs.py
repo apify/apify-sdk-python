@@ -473,7 +473,7 @@ class ChildRunRegistry:
         self._parent_aborting = True
         # The event can arrive before the Actor has loaded the registry.
         await self._loaded.wait()
-        # The Actor failed to load the registry, so it knows no runs to abort.
+        # Tracking is off, or the Actor failed to load the registry, so it knows no runs to abort.
         if self._records is None:
             return
         # Keys with a start in flight are not recorded yet, so their locks are awaited too.

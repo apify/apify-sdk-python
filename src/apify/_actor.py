@@ -1432,7 +1432,7 @@ class _ActorType:
             ),
             abort_with_parent=abort_with_parent,
         )
-        # An earlier process of this Actor run already streamed the start of the log of a recorded run.
+        # A recorded run was started by an earlier call, so only its new log lines are streamed.
         run = await self._wait_for_child_run(
             key, client.run(started_run.id), started_run, wait=wait, logger=logger, from_start=is_new
         )
@@ -1755,7 +1755,7 @@ class _ActorType:
             options=checksum_run_options(build=build, webhooks=client_webhooks),
             abort_with_parent=abort_with_parent,
         )
-        # An earlier process of this Actor run already streamed the start of the log of a recorded run.
+        # A recorded run was started by an earlier call, so only its new log lines are streamed.
         run = await self._wait_for_child_run(
             key, client.run(started_run.id), started_run, wait=wait, logger=logger, from_start=is_new
         )
