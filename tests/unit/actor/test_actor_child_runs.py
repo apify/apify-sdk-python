@@ -2530,24 +2530,52 @@ async def test_start_held_back_until_the_abort_began_is_not_sent() -> None:
     start_run.assert_not_awaited()
 
 
-async def test_failed_reboot_resumes_child_run_starts(
-    apify_client_async_patcher: ApifyClientAsyncPatcher, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ('method', 'args'),
+    [
+        pytest.param('reboot', (), id='reboot'),
+        pytest.param('metamorph', ('target-actor',), id='metamorph'),
+    ],
+)
+async def test_failed_reboot_or_metamorph_resumes_child_run_starts(
+    apify_client_async_patcher: ApifyClientAsyncPatcher,
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+    args: tuple[str, ...],
 ) -> None:
-    """A reboot request that fails lets the child run starts go out again."""
+    """A reboot or metamorph request that fails lets the child run starts go out again."""
     apify_client_async_patcher.patch('actor', 'start', return_value=make_run('new-run', 'READY'))
-    apify_client_async_patcher.patch(
-        'run', 'reboot', replacement_method=Mock(side_effect=RuntimeError('reboot failed'))
-    )
+    apify_client_async_patcher.patch('run', method, replacement_method=Mock(side_effect=RuntimeError('request failed')))
 
     async with Actor:
         # Only the check in the method sees the platform, so the storages stay local.
         monkeypatch.setattr(_ActorType, 'is_at_home', lambda _self: True)
         Actor.configuration.actor_run_id = 'some-run-id'
-        with pytest.raises(RuntimeError, match='reboot failed'):
-            await Actor.reboot(custom_after_sleep=timedelta(0))
+        with pytest.raises(RuntimeError, match='request failed'):
+            await getattr(Actor, method)(*args, custom_after_sleep=timedelta(0))
         run = await asyncio.wait_for(Actor.start('some-actor', run_name='scrape-eu'), timeout=1)
 
     assert run.id == 'new-run'
+
+
+async def test_close_rejects_a_start_held_back_by_a_pause() -> None:
+    """A start that a reboot or metamorph holds back raises once the parent exits, and sends no request."""
+    client = Mock()
+    start_run = AsyncMock(return_value=make_run('new-run', 'READY'))
+
+    async with Actor:
+        registry = ChildRunRegistry()
+        await registry.load()
+        registry.pause_starts()
+        start = asyncio.create_task(
+            registry.find_or_start(name_key('scrape-eu'), checksum='checksum', client=client, start_run=start_run)
+        )
+        await asyncio.sleep(0.05)
+        registry.close()
+        with pytest.raises(RuntimeError, match='this Actor is exiting'):
+            await asyncio.wait_for(start, timeout=1)
+
+    start_run.assert_not_awaited()
 
 
 async def test_exit_waits_for_start_in_flight_and_then_rejects_new_starts(
