@@ -2004,6 +2004,36 @@ async def test_exit_aborts_marked_child_runs(
     assert abort_kwargs == {'gracefully': True}
 
 
+@pytest.mark.parametrize(
+    'method',
+    [
+        pytest.param('reboot', id='reboot'),
+        pytest.param('metamorph', id='metamorph'),
+    ],
+)
+async def test_exit_after_reboot_or_metamorph_keeps_marked_child_runs(
+    apify_client_async_patcher: ApifyClientAsyncPatcher, method: str
+) -> None:
+    """The exit after a reboot or metamorph does not abort the marked child runs, since the run goes on."""
+    apify_client_async_patcher.patch('actor', 'start', return_value=make_run('marked-run', 'READY'))
+    apify_client_async_patcher.patch('run', 'abort', return_value=make_run('marked-run', 'ABORTING'))
+    apify_client_async_patcher.patch('run', method, return_value=None)
+
+    actor = Actor(exit_process=False)
+    await actor.init()
+    await actor.start('some-actor', abort_with_parent=True)
+    actor.configuration.is_at_home = True
+    actor.configuration.actor_run_id = 'parent-run'
+    if method == 'reboot':
+        await actor.reboot(custom_after_sleep=timedelta(0))
+    else:
+        await actor.metamorph('other-actor', custom_after_sleep=timedelta(0))
+    await actor.exit()
+
+    assert len(apify_client_async_patcher.calls['run'][method]) == 1
+    assert apify_client_async_patcher.calls['run']['abort'] == []
+
+
 async def test_actor_entered_again_after_exit_starts_and_aborts_marked_child_runs(
     apify_client_async_patcher: ApifyClientAsyncPatcher,
 ) -> None:

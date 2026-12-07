@@ -215,6 +215,9 @@ class _ActorType:
         self._is_rebooting = False
         """Whether the Actor is currently rebooting."""
 
+        self._is_metamorphing = False
+        """Whether the Actor run was metamorphed into another Actor."""
+
         self._is_exiting = False
         """Whether the Actor is currently exiting."""
 
@@ -365,7 +368,8 @@ class _ActorType:
         self.event_manager.off(event=Event.CRAWLER_STATUS, listener=self._forward_crawler_status)
 
         async def finalize() -> None:
-            if self._child_run_registry.is_enabled:
+            # After a reboot or metamorph, the run goes on in a new container, which still needs its child runs.
+            if self._child_run_registry.is_enabled and not self._is_rebooting and not self._is_metamorphing:
                 await self._abort_child_runs()
 
             if self.status_message is not None:
@@ -406,6 +410,8 @@ class _ActorType:
         finally:
             self._internal_listeners.close()
             self._active = False
+            self._is_rebooting = False
+            self._is_metamorphing = False
             self._child_run_registry.reset_abort()
 
         if reraise_control_flow:
@@ -1200,12 +1206,13 @@ class _ActorType:
             abort_with_parent: If true, the child run is gracefully aborted when this Actor run receives the `ABORTING`
                 event, or exits with any exit code (`Actor.exit()`, `Actor.fail()`, or leaving `async with Actor`, also
                 with an exception), also after a migration, reboot or resurrection. A forced abort, a timeout, an
-                out-of-memory kill or a process that ends without `Actor.exit()` leaves the child running, and so does a
-                child resurrected outside these methods, e.g. with `client.resurrect()`, since its recorded status stays
-                terminal. For a call with a `run_name` that returns a recorded run, `True` and `False` replace the
-                recorded value and `None` keeps it. Once the child runs are being aborted, a call with it raises a
-                `RuntimeError` instead of starting a new run or returning a recorded run that is not marked yet. It
-                needs child run tracking and cannot be combined with a custom `token`.
+                out-of-memory kill, a process that ends without `Actor.exit()` or the exit after `Actor.reboot()` or
+                `Actor.metamorph()` leaves the child running, and so does a child resurrected outside these methods,
+                e.g. with `client.resurrect()`, since its recorded status stays terminal. For a call with a `run_name`
+                that returns a recorded run, `True` and `False` replace the recorded value and `None` keeps it. Once the
+                child runs are being aborted, a call with it raises a `RuntimeError` instead of starting a new run or
+                returning a recorded run that is not marked yet. It needs child run tracking and cannot be combined with
+                a custom `token`.
 
         Returns:
             Info about the started Actor run
@@ -1407,12 +1414,13 @@ class _ActorType:
             abort_with_parent: If true, the child run is gracefully aborted when this Actor run receives the `ABORTING`
                 event, or exits with any exit code (`Actor.exit()`, `Actor.fail()`, or leaving `async with Actor`, also
                 with an exception), also after a migration, reboot or resurrection. A forced abort, a timeout, an
-                out-of-memory kill or a process that ends without `Actor.exit()` leaves the child running, and so does a
-                child resurrected outside these methods, e.g. with `client.resurrect()`, since its recorded status stays
-                terminal. For a call with a `run_name` that returns a recorded run, `True` and `False` replace the
-                recorded value and `None` keeps it. Once the child runs are being aborted, a call with it raises a
-                `RuntimeError` instead of starting a new run or returning a recorded run that is not marked yet. It
-                needs child run tracking and cannot be combined with a custom `token`.
+                out-of-memory kill, a process that ends without `Actor.exit()` or the exit after `Actor.reboot()` or
+                `Actor.metamorph()` leaves the child running, and so does a child resurrected outside these methods,
+                e.g. with `client.resurrect()`, since its recorded status stays terminal. For a call with a `run_name`
+                that returns a recorded run, `True` and `False` replace the recorded value and `None` keeps it. Once the
+                child runs are being aborted, a call with it raises a `RuntimeError` instead of starting a new run or
+                returning a recorded run that is not marked yet. It needs child run tracking and cannot be combined with
+                a custom `token`.
 
         Returns:
             Info about the started Actor run.
@@ -1651,12 +1659,13 @@ class _ActorType:
             abort_with_parent: If true, the child run is gracefully aborted when this Actor run receives the `ABORTING`
                 event, or exits with any exit code (`Actor.exit()`, `Actor.fail()`, or leaving `async with Actor`, also
                 with an exception), also after a migration, reboot or resurrection. A forced abort, a timeout, an
-                out-of-memory kill or a process that ends without `Actor.exit()` leaves the child running, and so does a
-                child resurrected outside these methods, e.g. with `client.resurrect()`, since its recorded status stays
-                terminal. For a call with a `run_name` that returns a recorded run, `True` and `False` replace the
-                recorded value and `None` keeps it. Once the child runs are being aborted, a call with it raises a
-                `RuntimeError` instead of starting a new run or returning a recorded run that is not marked yet. It
-                needs child run tracking and cannot be combined with a custom `token`.
+                out-of-memory kill, a process that ends without `Actor.exit()` or the exit after `Actor.reboot()` or
+                `Actor.metamorph()` leaves the child running, and so does a child resurrected outside these methods,
+                e.g. with `client.resurrect()`, since its recorded status stays terminal. For a call with a `run_name`
+                that returns a recorded run, `True` and `False` replace the recorded value and `None` keeps it. Once the
+                child runs are being aborted, a call with it raises a `RuntimeError` instead of starting a new run or
+                returning a recorded run that is not marked yet. It needs child run tracking and cannot be combined with
+                a custom `token`.
 
         Returns:
             Info about the started Actor run.
@@ -1759,12 +1768,13 @@ class _ActorType:
             abort_with_parent: If true, the child run is gracefully aborted when this Actor run receives the `ABORTING`
                 event, or exits with any exit code (`Actor.exit()`, `Actor.fail()`, or leaving `async with Actor`, also
                 with an exception), also after a migration, reboot or resurrection. A forced abort, a timeout, an
-                out-of-memory kill or a process that ends without `Actor.exit()` leaves the child running, and so does a
-                child resurrected outside these methods, e.g. with `client.resurrect()`, since its recorded status stays
-                terminal. For a call with a `run_name` that returns a recorded run, `True` and `False` replace the
-                recorded value and `None` keeps it. Once the child runs are being aborted, a call with it raises a
-                `RuntimeError` instead of starting a new run or returning a recorded run that is not marked yet. It
-                needs child run tracking and cannot be combined with a custom `token`.
+                out-of-memory kill, a process that ends without `Actor.exit()` or the exit after `Actor.reboot()` or
+                `Actor.metamorph()` leaves the child running, and so does a child resurrected outside these methods,
+                e.g. with `client.resurrect()`, since its recorded status stays terminal. For a call with a `run_name`
+                that returns a recorded run, `True` and `False` replace the recorded value and `None` keeps it. Once the
+                child runs are being aborted, a call with it raises a `RuntimeError` instead of starting a new run or
+                returning a recorded run that is not marked yet. It needs child run tracking and cannot be combined with
+                a custom `token`.
 
         Returns:
             Info about the started Actor run.
@@ -1855,6 +1865,7 @@ class _ActorType:
             target_actor_build=target_actor_build,
             content_type=content_type,
         )
+        self._is_metamorphing = True
 
         if custom_after_sleep:
             await asyncio.sleep(custom_after_sleep.total_seconds())
