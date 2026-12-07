@@ -664,22 +664,25 @@ class ChildRunRegistry:
         # A start held back by a reboot or metamorph raises instead of waiting forever.
         self._starts_allowed.set()
 
-    async def wait_for_starts_in_flight(self) -> None:
+    async def wait_for_starts_in_flight(self, *, deadline: float | None = None) -> None:
         """Wait until every start request that is already sent has its run recorded.
 
-        A parent that reboots, metamorphs or exits calls this first, so that its next process, or the target of the
-        metamorph, finds every started run in the registry. The wait takes at most `STARTS_IN_FLIGHT_TIMEOUT_SECS`.
+        A parent that reboots, metamorphs or exits calls this, so that its next process, or the target of the
+        metamorph, finds every started run in the registry.
+
+        Args:
+            deadline: Event loop time at which the wait stops. By default, the wait takes at most
+                `STARTS_IN_FLIGHT_TIMEOUT_SECS`.
         """
+        if deadline is None:
+            deadline = asyncio.get_running_loop().time() + STARTS_IN_FLIGHT_TIMEOUT_SECS
         try:
-            async with asyncio.timeout(STARTS_IN_FLIGHT_TIMEOUT_SECS):
+            async with asyncio.timeout_at(deadline):
                 # A start can go out right after the last one is recorded, before this waiter wakes up.
                 while self._starts_in_flight:
                     await self._no_starts_in_flight.wait()
         except TimeoutError:
-            logger.warning(
-                'Child run starts in flight did not finish in %d s, so their runs may not be recorded',
-                STARTS_IN_FLIGHT_TIMEOUT_SECS,
-            )
+            logger.warning('Child run starts in flight did not finish in time, so their runs may not be recorded')
 
     def _check_not_aborting(
         self, name: str | None, *, abort_with_parent: bool, action: Literal['started', 'returned'] = 'started'

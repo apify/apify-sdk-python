@@ -2550,12 +2550,13 @@ async def test_failed_reboot_resumes_child_run_starts(
     assert run.id == 'new-run'
 
 
-async def test_exit_waits_for_start_in_flight_and_rejects_new_starts(
-    apify_client_async_patcher: ApifyClientAsyncPatcher,
+async def test_exit_waits_for_start_in_flight_and_then_rejects_new_starts(
+    apify_client_async_patcher: ApifyClientAsyncPatcher, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An exit waits until a child run start in flight is recorded, and a start made during the exit raises."""
+    """An exit waits until a child run start in flight is recorded, and rejects the starts made after its listeners."""
     started = asyncio.Event()
     release = asyncio.Event()
+    closed = asyncio.Event()
 
     async def start_run(*_args: Any, **_kwargs: Any) -> Run:
         started.set()
@@ -2566,20 +2567,44 @@ async def test_exit_waits_for_start_in_flight_and_rejects_new_starts(
 
     actor = Actor(exit_process=False)
     await actor.init()
+    registry = actor._child_run_registry
+    close_registry = registry.close
+
+    def close() -> None:
+        close_registry()
+        closed.set()
+
+    monkeypatch.setattr(registry, 'close', Mock(side_effect=close))
     start_task = asyncio.create_task(actor.start('some-actor'))
     await started.wait()
     exit_task = asyncio.create_task(actor.exit())
-    await asyncio.sleep(0.05)
-    assert not exit_task.done()
+    await asyncio.wait_for(closed.wait(), timeout=1)
     with pytest.raises(RuntimeError, match='this Actor is exiting'):
         await actor.start('some-actor')
+    assert not exit_task.done()
     release.set()
-    await asyncio.gather(start_task, exit_task)
+    await asyncio.wait_for(asyncio.gather(start_task, exit_task), timeout=1)
 
     async with Actor:
         keys = registry_keys()
 
     assert keys == ['run:new-run']
+
+
+async def test_exit_listener_can_start_a_child_run(apify_client_async_patcher: ApifyClientAsyncPatcher) -> None:
+    """A child run started from an `EXIT` listener is started and recorded."""
+    apify_client_async_patcher.patch('actor', 'start', return_value=make_run('exit-run', 'READY'))
+
+    async def start_on_exit(_data: Any) -> None:
+        await Actor.start('some-actor')
+
+    async with Actor:
+        Actor.on(Event.EXIT, start_on_exit)
+
+    async with Actor:
+        keys = registry_keys()
+
+    assert keys == ['run:exit-run']
 
 
 async def test_failed_registry_store_does_not_fail_the_start(

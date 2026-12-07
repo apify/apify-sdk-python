@@ -38,6 +38,7 @@ from apify._charging import (
     charge_lock_if_charging,
 )
 from apify._child_runs import (
+    STARTS_IN_FLIGHT_TIMEOUT_SECS,
     TERMINAL_RUN_STATUSES,
     ChildRunRegistry,
     checksum_request,
@@ -331,13 +332,15 @@ class _ActorType:
         case the Actor:
 
         - Stops forwarding crawler status messages to the run status message.
-        - Rejects new child run starts, and waits up to 10 s for the ones already sent to be recorded.
         - Aborts the child runs started with `abort_with_parent`, waiting up to 10 s.
         - Emits the `EXIT` event.
         - Cancels periodic `PERSIST_STATE` events.
         - Sends a final `PERSIST_STATE` event.
         - Waits for all event listeners to finish.
-        - Stops the event manager and the charging manager.
+        - Stops the event manager.
+        - With child run tracking on, rejects new child run starts, and waits for the ones already sent to be
+          recorded, up to 10 s from the beginning of the exit.
+        - Stops the charging manager.
         - Optionally terminates the process with the selected exit code.
         """
         if self._is_exiting:
@@ -369,9 +372,7 @@ class _ActorType:
         self.event_manager.off(event=Event.CRAWLER_STATUS, listener=self._forward_crawler_status)
 
         async def finalize() -> None:
-            # A later process of this Actor run, e.g. after a resurrection, gets every started run back.
-            self._child_run_registry.close()
-            await self._child_run_registry.wait_for_starts_in_flight()
+            starts_deadline = asyncio.get_running_loop().time() + STARTS_IN_FLIGHT_TIMEOUT_SECS
 
             # After a reboot or metamorph, the run goes on in a new container, which still needs its child runs.
             if self._child_run_registry.is_enabled and not self._is_rebooting and not self._is_metamorphing:
@@ -396,6 +397,11 @@ class _ActorType:
                 await self.event_manager.__aexit__(None, None, None)
             except Exception:
                 self.log.exception('Failed to exit event manager')
+
+            # The `EXIT` and final `PERSIST_STATE` listeners can still start child runs. A later process of this Actor
+            # run, e.g. after a resurrection, gets every started run back.
+            self._child_run_registry.close()
+            await self._child_run_registry.wait_for_starts_in_flight(deadline=starts_deadline)
 
             try:
                 await self._charging_manager_implementation.__aexit__(None, None, None)
