@@ -1995,7 +1995,7 @@ async def test_unnamed_run_with_abort_with_parent_is_aborted_on_aborting(
         [child_run] = await Actor.child_runs()
         apify_event_manager.emit(event=Event.ABORTING, event_data=EventAbortingData())
         await apify_event_manager.wait_for_all_listeners_to_complete()
-        with pytest.raises(RuntimeError, match='being aborted'):
+        with pytest.raises(RuntimeError, match=r'^A child run with `abort_with_parent` was not started'):
             await Actor.start('some-actor', abort_with_parent=True)
 
     assert child_run.abort_with_parent is True

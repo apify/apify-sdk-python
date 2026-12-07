@@ -476,7 +476,7 @@ class ChildRunRegistry:
         """
         # The lock lets an abort of the child runs wait until the start is recorded.
         async with self._hold(asyncio.Lock(), marks=abort_with_parent):
-            self._check_not_aborting('new child run', abort_with_parent=abort_with_parent)
+            self._check_not_aborting(None, abort_with_parent=abort_with_parent)
             run = await start_run()
             key = run_key(run.id)
             await self._store(
@@ -599,12 +599,13 @@ class ChildRunRegistry:
                 logger.info('Aborted child run "%s" with the parent', key, extra={'run_id': record.run_id})
 
     def _check_not_aborting(
-        self, name: str, *, abort_with_parent: bool, action: Literal['started', 'returned'] = 'started'
+        self, name: str | None, *, abort_with_parent: bool, action: Literal['started', 'returned'] = 'started'
     ) -> None:
         if abort_with_parent and self._abort_task is not None:
+            subject = 'A child run' if name is None else f'Child run "{name}"'
             raise RuntimeError(
-                f'Child run "{name}" with `abort_with_parent` was not {action}, since this Actor run is being aborted '
-                'or is exiting.'
+                f'{subject} with `abort_with_parent` was not {action}, since this Actor run is being aborted or is '
+                'exiting.'
             )
 
     async def load(self) -> None:
