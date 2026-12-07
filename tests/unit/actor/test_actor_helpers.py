@@ -136,8 +136,9 @@ async def test_call_actor(
         run = await Actor.call(actor_id)
 
     assert run is run_waiting.finished_run
-    [(start_args, _)] = apify_client_async_patcher.calls['actor']['start']
+    [(start_args, start_kwargs)] = apify_client_async_patcher.calls['actor']['start']
     assert start_args[0].resource_id == actor_id
+    assert start_kwargs['timeout'] == 'no_timeout'
     assert len(apify_client_async_patcher.calls['run']['wait_for_finish']) == 1
 
 

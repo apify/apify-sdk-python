@@ -1417,6 +1417,8 @@ class _ActorType:
                 run_timeout=self._resolve_run_timeout(timeout),
                 force_permission_level=force_permission_level,
                 webhooks=to_client_representations(webhooks),
+                # A request that times out is retried, and a retried start request can start a second run.
+                timeout='no_timeout',
             ),
             actor_id=actor_id,
             run_input=run_input,
