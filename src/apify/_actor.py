@@ -1183,13 +1183,15 @@ class _ActorType:
                 the Actor run which can be used to receive a notification, e.g. when the Actor finished or failed.
                 If you already have a webhook set up for the Actor or task, you do not have to add it again here.
             run_name: Optional name of the child run, unique within this Actor run. Every child run is recorded in the
-                child run registry, and a later call with the same name returns the run recorded under it, also after
-                a migration, reboot or resurrection of this Actor. The recorded run is returned in whatever status it
-                is in, and a new run is started only when nothing is recorded under the name, or the recorded run no
-                longer exists. Using `run_name` for a different Actor, task, input, `build`, `force_permission_level`
-                or `webhooks` raises a `ValueError`. An input that is not sent as JSON is not checked, and a warning is
-                logged. It raises a `ValueError` with child run tracking off. Named child runs are experimental, so
-                their behavior and interface may change in future versions.
+                child run registry, and a later call with the same name returns the run recorded under it, also after a
+                migration, reboot or resurrection of this Actor. The recorded run is returned in whatever status it is
+                in, and a new run is started only when nothing is recorded under the name, or the recorded run no longer
+                exists. Using `run_name` for a different Actor, task, input, `build`, `force_permission_level` or
+                `webhooks` raises a `ValueError`. An input that is not sent as JSON is not checked, and a warning is
+                logged. With `Configuration.auto_memoize_child_runs`, a call without `run_name` gets an implicit run
+                name derived from these same values, so an identical call returns the recorded run, and an input that is
+                not sent as JSON raises a `TypeError`. It raises a `ValueError` with child run tracking off. Named child
+                runs are experimental, so their behavior and interface may change in future versions.
             abort_with_parent: If true, the child run is gracefully aborted when this Actor run is gracefully aborted.
                 It requires `run_name` and child run tracking, and the value is recorded under the name, replacing the
                 one from an earlier call. Once this Actor run is being gracefully aborted, a call with it raises
@@ -1384,13 +1386,15 @@ class _ActorType:
                 default logger will be used. Setting `None` will disable any log propagation. Passing custom logger
                 will redirect logs to the provided logger.
             run_name: Optional name of the child run, unique within this Actor run. Every child run is recorded in the
-                child run registry, and a later call with the same name returns the run recorded under it, also after
-                a migration, reboot or resurrection of this Actor. The recorded run is returned in whatever status it
-                is in, and a new run is started only when nothing is recorded under the name, or the recorded run no
-                longer exists. Using `run_name` for a different Actor, task, input, `build`, `force_permission_level`
-                or `webhooks` raises a `ValueError`. An input that is not sent as JSON is not checked, and a warning is
-                logged. It raises a `ValueError` with child run tracking off. Named child runs are experimental, so
-                their behavior and interface may change in future versions.
+                child run registry, and a later call with the same name returns the run recorded under it, also after a
+                migration, reboot or resurrection of this Actor. The recorded run is returned in whatever status it is
+                in, and a new run is started only when nothing is recorded under the name, or the recorded run no longer
+                exists. Using `run_name` for a different Actor, task, input, `build`, `force_permission_level` or
+                `webhooks` raises a `ValueError`. An input that is not sent as JSON is not checked, and a warning is
+                logged. With `Configuration.auto_memoize_child_runs`, a call without `run_name` gets an implicit run
+                name derived from these same values, so an identical call returns the recorded run, and an input that is
+                not sent as JSON raises a `TypeError`. It raises a `ValueError` with child run tracking off. Named child
+                runs are experimental, so their behavior and interface may change in future versions.
             abort_with_parent: If true, the child run is gracefully aborted when this Actor run is gracefully aborted.
                 It requires `run_name` and child run tracking, and the value is recorded under the name, replacing the
                 one from an earlier call. Once this Actor run is being gracefully aborted, a call with it raises
@@ -1617,13 +1621,15 @@ class _ActorType:
                 be used to receive a notification, e.g. when the Actor finished or failed. If you already have
                 a webhook set up for the Actor, you do not have to add it again here.
             run_name: Optional name of the child run, unique within this Actor run. Every child run is recorded in the
-                child run registry, and a later call with the same name returns the run recorded under it, also after
-                a migration, reboot or resurrection of this Actor. The recorded run is returned in whatever status it
-                is in, and a new run is started only when nothing is recorded under the name, or the recorded run no
-                longer exists. Using `run_name` for a different Actor, task, input, `build`, `force_permission_level`
-                or `webhooks` raises a `ValueError`. An input that is not sent as JSON is not checked, and a warning is
-                logged. It raises a `ValueError` with child run tracking off. Named child runs are experimental, so
-                their behavior and interface may change in future versions.
+                child run registry, and a later call with the same name returns the run recorded under it, also after a
+                migration, reboot or resurrection of this Actor. The recorded run is returned in whatever status it is
+                in, and a new run is started only when nothing is recorded under the name, or the recorded run no longer
+                exists. Using `run_name` for a different Actor, task, input, `build`, `force_permission_level` or
+                `webhooks` raises a `ValueError`. An input that is not sent as JSON is not checked, and a warning is
+                logged. With `Configuration.auto_memoize_child_runs`, a call without `run_name` gets an implicit run
+                name derived from these same values, so an identical call returns the recorded run, and an input that is
+                not sent as JSON raises a `TypeError`. It raises a `ValueError` with child run tracking off. Named child
+                runs are experimental, so their behavior and interface may change in future versions.
             abort_with_parent: If true, the child run is gracefully aborted when this Actor run is gracefully aborted.
                 It requires `run_name` and child run tracking, and the value is recorded under the name, replacing the
                 one from an earlier call. Once this Actor run is being gracefully aborted, a call with it raises
@@ -1719,13 +1725,15 @@ class _ActorType:
                 the run finishes or `wait` runs out, since the redirect waits that long for the last status message
                 of the run.
             run_name: Optional name of the child run, unique within this Actor run. Every child run is recorded in the
-                child run registry, and a later call with the same name returns the run recorded under it, also after
-                a migration, reboot or resurrection of this Actor. The recorded run is returned in whatever status it
-                is in, and a new run is started only when nothing is recorded under the name, or the recorded run no
-                longer exists. Using `run_name` for a different Actor, task, input, `build`, `force_permission_level`
-                or `webhooks` raises a `ValueError`. An input that is not sent as JSON is not checked, and a warning is
-                logged. It raises a `ValueError` with child run tracking off. Named child runs are experimental, so
-                their behavior and interface may change in future versions.
+                child run registry, and a later call with the same name returns the run recorded under it, also after a
+                migration, reboot or resurrection of this Actor. The recorded run is returned in whatever status it is
+                in, and a new run is started only when nothing is recorded under the name, or the recorded run no longer
+                exists. Using `run_name` for a different Actor, task, input, `build`, `force_permission_level` or
+                `webhooks` raises a `ValueError`. An input that is not sent as JSON is not checked, and a warning is
+                logged. With `Configuration.auto_memoize_child_runs`, a call without `run_name` gets an implicit run
+                name derived from these same values, so an identical call returns the recorded run, and an input that is
+                not sent as JSON raises a `TypeError`. It raises a `ValueError` with child run tracking off. Named child
+                runs are experimental, so their behavior and interface may change in future versions.
             abort_with_parent: If true, the child run is gracefully aborted when this Actor run is gracefully aborted.
                 It requires `run_name` and child run tracking, and the value is recorded under the name, replacing the
                 one from an earlier call. Once this Actor run is being gracefully aborted, a call with it raises
