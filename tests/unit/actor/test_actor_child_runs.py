@@ -888,6 +888,7 @@ def test_checksum_ignores_json_content_type_and_empty_options() -> None:
         pytest.param(b'{"a": 1}', None, id='bytes'),
         pytest.param(io.BytesIO(b'{"a": 1}'), None, id='stream'),
         pytest.param({'a': 1}, 'text/plain', id='other content type'),
+        pytest.param('{"a": 1', 'application/json', id='string with invalid JSON'),
     ],
 )
 def test_checksum_leaves_out_input_not_sent_as_json(
@@ -900,6 +901,20 @@ def test_checksum_leaves_out_input_not_sent_as_json(
 
     assert checksum == checksum_request(actor_id='some-actor')
     assert 'The input of child run "scrape-eu" is not JSON' in caplog.text
+
+
+@pytest.mark.parametrize(
+    'run_input',
+    [
+        pytest.param('{"b": 2, "a": 1}', id='string'),
+        pytest.param(b'{"b": 2, "a": 1}', id='bytes'),
+    ],
+)
+def test_checksum_parses_input_sent_as_json_text(run_input: str | bytes) -> None:
+    """A string or bytes input with a JSON content type has the checksum of the JSON document it holds."""
+    checksum = checksum_request(actor_id='some-actor', run_input=run_input, content_type='application/json')
+
+    assert checksum == checksum_request(actor_id='some-actor', run_input={'a': 1, 'b': 2})
 
 
 def test_checksum_run_options_use_the_api_names_and_values() -> None:

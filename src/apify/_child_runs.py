@@ -207,8 +207,16 @@ def _to_json_input(run_input: Any, content_type: str | None) -> Any:
     """
     if content_type and 'application/json' not in content_type.lower():
         raise TypeError(f'the content type of the input is {content_type!r}')
-    if isinstance(run_input, (str, bytes, bytearray)) or StreamedRequestBody.is_streamable(run_input):
+    if StreamedRequestBody.is_streamable(run_input):
         raise TypeError(f'the input is a {type(run_input).__name__}')
+    if isinstance(run_input, (str, bytes, bytearray)):
+        # The client sends a string or bytes input as it is, so it is JSON only under a JSON content type.
+        if not content_type:
+            raise TypeError(f'the input is a {type(run_input).__name__}')
+        try:
+            return json.loads(run_input)
+        except ValueError as exc:
+            raise TypeError(f'the input is not valid JSON ({exc})') from exc
     serialized = json.dumps(run_input, ensure_ascii=False, allow_nan=False, default=str)
     return json.loads(serialized)
 
