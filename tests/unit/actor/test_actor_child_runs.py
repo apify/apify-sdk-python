@@ -249,7 +249,7 @@ async def test_named_start_rejects_name_recorded_for_another_actor(
 
     async with Actor:
         await record_child_run('scrape-eu', 'old-run', actor_id='other-actor')
-        with pytest.raises(ValueError, match='already used for a different Actor, task, input or run options'):
+        with pytest.raises(ValueError, match='The run name "scrape-eu" was already used for a different Actor'):
             await Actor.start('some-actor', run_name='scrape-eu')
 
     assert apify_client_async_patcher.calls['actor']['start'] == []
@@ -1391,7 +1391,7 @@ async def test_named_start_queued_behind_a_start_in_flight_raises_once_aborting(
         await asyncio.sleep(0)
         release.set()
         await asyncio.gather(first_start, abort_task)
-        with pytest.raises(RuntimeError, match='being aborted'):
+        with pytest.raises(RuntimeError, match='Child run "scrape-eu" with `abort_with_parent` was not started'):
             await queued_start
 
     queued_start_run.assert_not_awaited()

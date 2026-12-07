@@ -363,10 +363,12 @@ class ChildRunRegistry:
             RuntimeError: If `abort_with_parent` is set and this Actor run is being gracefully aborted. No run is
                 started or returned.
         """
+        # Errors name the run by the `run_name` the caller passed, not by its key.
+        name = run_name_from_key(key) or key
         async with self._key_locks.setdefault(key, asyncio.Lock()):
             if abort_with_parent and self._parent_aborting:
                 raise RuntimeError(
-                    f'Child run "{key}" with `abort_with_parent` was not started, since this Actor run is being '
+                    f'Child run "{name}" with `abort_with_parent` was not started, since this Actor run is being '
                     'aborted.'
                 )
 
@@ -375,8 +377,8 @@ class ChildRunRegistry:
             if record is not None:
                 if record.checksum != checksum:
                     raise ValueError(
-                        f'The run name of child run "{key}" was already used for a different Actor, task, input or '
-                        'run options. Use a unique `run_name` for each child run.'
+                        f'The run name "{name}" was already used for a different Actor, task, input or run options. '
+                        'Use a unique `run_name` for each child run.'
                     )
 
                 run = await _get_recorded_run(client.run(record.run_id))
