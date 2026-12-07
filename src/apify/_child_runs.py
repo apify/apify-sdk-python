@@ -54,7 +54,6 @@ def name_key(run_name: str) -> str:
     return f'name:{run_name}'
 
 
-@docs_group('Actor')
 class ChildRunRecord(BaseModel):
     """A child run as recorded in the child run registry of this Actor run.
 
