@@ -1808,8 +1808,8 @@ async def test_implicit_run_name_starts_new_run_for_different_call(
 ) -> None:
     """With `auto_memoize_child_runs`, a call with another request or with an explicit run name starts a new run."""
     monkeypatch.setenv('APIFY_AUTO_MEMOIZE_CHILD_RUNS', 'true')
-    runs = iter([make_run('first-run', 'READY'), make_run('second-run', 'READY')])
-    apify_client_async_patcher.patch('actor', 'start', replacement_method=lambda *_args, **_kwargs: next(runs))
+    start = Mock(side_effect=[make_run('first-run', 'READY'), make_run('second-run', 'READY')])
+    apify_client_async_patcher.patch('actor', 'start', replacement_method=start)
 
     async with Actor:
         first = await Actor.start('some-actor', {'q': 1})
