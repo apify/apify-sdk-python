@@ -443,11 +443,18 @@ async def test_named_call_without_logger_only_waits(apify_client_async_patcher: 
     get_status_message_watcher.assert_not_called()
 
 
-async def test_init_rejects_malformed_registry() -> None:
+@pytest.mark.parametrize(
+    'record',
+    [
+        pytest.param({'runId': 'old-run'}, id='without status'),
+        pytest.param({'runId': 'old-run', 'status': 'RUNNING'}, id='without abortWithParent'),
+    ],
+)
+async def test_init_rejects_malformed_registry(record: dict[str, Any]) -> None:
     """Init raises a `ValueError` naming the key when the registry in the default KVS is malformed, and tears down."""
     async with Actor:
         kvs = await Actor.open_key_value_store()
-        await kvs.set_value(CHILD_RUNS_KEY, stored_registry({'scrape-eu': {'runId': 'old-run'}}))
+        await kvs.set_value(CHILD_RUNS_KEY, stored_registry({'scrape-eu': record}))
 
     with pytest.raises(ValueError, match=CHILD_RUNS_KEY):
         await Actor.init()

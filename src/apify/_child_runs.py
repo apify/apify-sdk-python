@@ -68,7 +68,7 @@ class ChildRunRecord(BaseModel):
     status: str
     """Last status of the run observed by this Actor run. It can be out of date."""
 
-    abort_with_parent: bool = False
+    abort_with_parent: bool
     """Whether the run is aborted when this Actor run is gracefully aborted."""
 
     checksum: str | None = None
@@ -393,7 +393,7 @@ class ChildRunRegistry:
             Key of the run in the registry.
         """
         key = run_key(run.id)
-        await self._store(key, ChildRunRecord(run_id=run.id, status=run.status))
+        await self._store(key, ChildRunRecord(run_id=run.id, status=run.status, abort_with_parent=False))
         self._clients[key] = client
         return key
 
