@@ -242,7 +242,7 @@ def checksum_request(
     options: dict[str, Any] | None = None,
     run_name: str | None = None,
 ) -> str:
-    """Hash the Actor or task, the input, and the run options of a start, in the same JSON shape as the JS SDK.
+    """Hash the Actor or task, the input, and the run options of a start, as the named child runs spec defines.
 
     An input that the client would not send as JSON is left out, and a warning says that it was not checked.
 
