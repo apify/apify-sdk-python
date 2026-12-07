@@ -1406,6 +1406,40 @@ async def test_aborting_waits_for_an_unnamed_start_in_flight() -> None:
     client.run.return_value.abort.assert_awaited_once_with(gracefully=True)
 
 
+async def test_abort_that_outlives_a_reset_aborts_no_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An abort still waiting for a start after `reset_abort` does not abort the runs started after the reset."""
+    monkeypatch.setattr(_child_runs, 'ABORT_WITH_PARENT_TIMEOUT_SECS', 0.1)
+    client = Mock()
+    client.run.return_value.abort = AsyncMock(return_value=make_run('new-run', 'ABORTING'))
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def start_slow_run() -> Run:
+        started.set()
+        await release.wait()
+        return make_run('slow-run', 'READY')
+
+    async def start_new_run() -> Run:
+        return make_run('new-run', 'READY')
+
+    async with Actor:
+        registry = ChildRunRegistry()
+        await registry.load()
+        slow_start = asyncio.create_task(
+            registry.start(client=client, start_run=start_slow_run, abort_with_parent=True)
+        )
+        await started.wait()
+        await registry.abort_runs_with_parent(client)
+        registry.reset_abort()
+        await registry.start(client=client, start_run=start_new_run, abort_with_parent=True)
+        release.set()
+        await slow_start
+        assert registry._abort_requests_task is not None
+        await registry._abort_requests_task
+
+    client.run.return_value.abort.assert_not_awaited()
+
+
 async def test_aborting_does_not_wait_for_an_unmarked_start_in_flight(caplog: pytest.LogCaptureFixture) -> None:
     """A start in flight without `abort_with_parent` does not hold up the abort of the child runs."""
     client = Mock()

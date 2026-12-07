@@ -358,6 +358,9 @@ class ChildRunRegistry:
         """Sends the abort requests. It goes on after the wait for it times out."""
         self._marking_locks: set[asyncio.Lock] = set()
         """Locks held by the calls that can record a run marked `abort_with_parent`. The abort waits for them."""
+        self._abort_generation = 0
+        """Counts the `reset_abort` calls. An abort that outlives a reset aborts no runs, since the runs it would read
+        belong to the next entry of the Actor."""
         self._warned_excessive_runs = False
 
     @property
@@ -528,9 +531,11 @@ class ChildRunRegistry:
     def reset_abort(self) -> None:
         """Let runs with `abort_with_parent` start again, and let the next abort send its requests.
 
-        The Actor calls this once it has exited, so that it can be entered again in the same process.
+        An abort still waiting for a marked start sends no requests. The Actor calls this once it has exited, so that
+        it can be entered again in the same process.
         """
         self._abort_task = None
+        self._abort_generation += 1
 
     async def _wait_for_abort_requests(self, default_client: ApifyClientAsync) -> None:
         self._abort_requests_task = asyncio.create_task(self._abort_runs_with_parent(default_client))
@@ -543,6 +548,7 @@ class ChildRunRegistry:
             )
 
     async def _abort_runs_with_parent(self, default_client: ApifyClientAsync) -> None:
+        generation = self._abort_generation
         # The abort can begin before the Actor has loaded the registry.
         await self._loaded.wait()
         # Tracking is off, or the Actor failed to load the registry, so it knows no runs to abort.
@@ -550,6 +556,8 @@ class ChildRunRegistry:
             return
         # The marked starts in flight hold their locks until their runs are recorded.
         await asyncio.gather(*(self._wait_for_lock(lock) for lock in list(self._marking_locks)))
+        if generation != self._abort_generation:
+            return
         marked = [
             (key, record)
             for key, record in self._records.items()
