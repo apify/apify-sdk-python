@@ -1023,7 +1023,7 @@ async def test_child_runs_includes_run_started_in_this_process(
     async with Actor:
         await Actor.start('some-actor', run_name='scrape-eu', abort_with_parent=True)
         [client] = await Actor.child_runs()
-        records = Actor._child_run_registry._get_records()
+        records = dict(Actor._child_run_registry._get_records())
 
     assert client.resource_id == 'new-run'
     assert client.abort_with_parent is True
@@ -2084,6 +2084,22 @@ async def test_actor_entered_again_after_exit_starts_and_aborts_marked_child_run
 
     aborted_run_ids = [args[0].resource_id for args, _ in apify_client_async_patcher.calls['run']['abort']]
     assert aborted_run_ids == ['first-run', 'first-run', 'second-run']
+
+
+async def test_abort_records_the_returned_status(apify_client_async_patcher: ApifyClientAsyncPatcher) -> None:
+    """The status returned by the abort is recorded, so a later exit does not abort a run that already finished."""
+    apify_client_async_patcher.patch('actor', 'start', return_value=make_run('marked-run', 'READY'))
+    apify_client_async_patcher.patch('run', 'abort', return_value=make_run('marked-run', 'ABORTED'))
+
+    async with Actor:
+        await Actor.start('some-actor', abort_with_parent=True)
+
+    async with Actor:
+        kvs = await Actor.open_key_value_store()
+        stored = await kvs.get_value(CHILD_RUNS_KEY)
+
+    assert stored['runs']['run:marked-run']['status'] == 'ABORTED'
+    assert len(apify_client_async_patcher.calls['run']['abort']) == 1
 
 
 async def test_abort_skips_runs_with_terminal_recorded_status(

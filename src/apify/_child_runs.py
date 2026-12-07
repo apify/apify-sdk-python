@@ -520,9 +520,10 @@ class ChildRunRegistry:
         """Abort every run marked `abort_with_parent`, and refuse to start any more of them.
 
         Each recorded run with an active status gets one graceful abort request, all in parallel, including the runs
-        recorded by earlier processes of this Actor run and the starts in flight once they are recorded. A failure to
-        abort one run is logged and does not stop the others. Waiting stops `ABORT_WITH_PARENT_TIMEOUT_SECS` after
-        the first call, and a later call waits only for what is left of that time.
+        recorded by earlier processes of this Actor run and the starts in flight once they are recorded. The status each
+        request returns is recorded. A failure to abort one run is logged and does not stop the others. Waiting stops
+        `ABORT_WITH_PARENT_TIMEOUT_SECS` after the first call, and a later call waits only for what is left of that
+        time.
 
         Args:
             client: Client used for a key not started or looked up in this process, e.g. one recorded by an earlier
@@ -597,6 +598,7 @@ class ChildRunRegistry:
         else:
             if run.status in _ABORTED_STATUSES:
                 logger.info('Aborted child run "%s" with the parent', key, extra={'run_id': record.run_id})
+            await self.update(key, run)
 
     def _check_not_aborting(
         self, name: str | None, *, abort_with_parent: bool, action: Literal['started', 'returned'] = 'started'
