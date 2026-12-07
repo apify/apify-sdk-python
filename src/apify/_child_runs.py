@@ -624,7 +624,6 @@ class ChildRunRegistry:
         Raises:
             RuntimeError: If the parent is exiting, or `abort_with_parent` is set and this Actor run is being aborted.
         """
-        # A parent that is about to reboot or metamorph sends no more start requests.
         # A start woken by `resume_starts` waits again if another pause began before it ran.
         while not self._starts_allowed.is_set():
             await self._starts_allowed.wait()
@@ -662,7 +661,7 @@ class ChildRunRegistry:
     def close(self) -> None:
         """Reject every start that is not sent yet, since the parent is exiting."""
         self._is_closed = True
-        # A start held back by a reboot or metamorph raises instead of waiting forever.
+        # Wake the starts held back by a reboot or metamorph, so that they raise.
         self._starts_allowed.set()
 
     async def wait_for_starts_in_flight(self, *, deadline: float | None = None) -> None:
