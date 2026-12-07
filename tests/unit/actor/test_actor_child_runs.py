@@ -2222,6 +2222,25 @@ async def test_named_call_with_abort_with_parent_does_not_return_recorded_run_wh
     assert apify_client_async_patcher.calls['run']['abort'] == []
 
 
+async def test_named_call_with_abort_with_parent_returns_finished_recorded_run_while_aborting(
+    apify_client_async_patcher: ApifyClientAsyncPatcher, apify_event_manager: ApifyEventManager
+) -> None:
+    """Once the child runs are being aborted, a named call with `abort_with_parent` returns a finished recorded run."""
+    apify_client_async_patcher.patch('run', 'get', return_value=make_run('old-run', 'SUCCEEDED'))
+
+    async with Actor:
+        kvs = await Actor.open_key_value_store()
+        record = stored_record('old-run', 'SUCCEEDED', abort_with_parent=False)
+        await kvs.set_value(CHILD_RUNS_KEY, stored_registry({'scrape-eu': record}))
+        await Actor._child_run_registry.load()
+        apify_event_manager.emit(event=Event.ABORTING, event_data=EventAbortingData())
+        await apify_event_manager.wait_for_all_listeners_to_complete()
+        run = await Actor.start('some-actor', run_name='scrape-eu', abort_with_parent=True)
+
+    assert run.id == 'old-run'
+    assert apify_client_async_patcher.calls['run']['abort'] == []
+
+
 async def test_failed_registry_store_does_not_fail_the_start(
     apify_client_async_patcher: ApifyClientAsyncPatcher,
     monkeypatch: pytest.MonkeyPatch,

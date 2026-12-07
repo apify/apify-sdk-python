@@ -1211,8 +1211,8 @@ class _ActorType:
                 e.g. with `client.resurrect()`, since its recorded status stays terminal. For a call with a `run_name`
                 that returns a recorded run, `True` and `False` replace the recorded value and `None` keeps it. Once the
                 child runs are being aborted, a call with it raises a `RuntimeError` instead of starting a new run or
-                returning a recorded run that is not marked yet. It needs child run tracking and cannot be combined with
-                a custom `token`.
+                returning a recorded active run that is not marked yet. It needs child run tracking and cannot be
+                combined with a custom `token`.
 
         Returns:
             Info about the started Actor run
@@ -1419,8 +1419,8 @@ class _ActorType:
                 e.g. with `client.resurrect()`, since its recorded status stays terminal. For a call with a `run_name`
                 that returns a recorded run, `True` and `False` replace the recorded value and `None` keeps it. Once the
                 child runs are being aborted, a call with it raises a `RuntimeError` instead of starting a new run or
-                returning a recorded run that is not marked yet. It needs child run tracking and cannot be combined with
-                a custom `token`.
+                returning a recorded active run that is not marked yet. It needs child run tracking and cannot be
+                combined with a custom `token`.
 
         Returns:
             Info about the started Actor run.
@@ -1664,8 +1664,8 @@ class _ActorType:
                 e.g. with `client.resurrect()`, since its recorded status stays terminal. For a call with a `run_name`
                 that returns a recorded run, `True` and `False` replace the recorded value and `None` keeps it. Once the
                 child runs are being aborted, a call with it raises a `RuntimeError` instead of starting a new run or
-                returning a recorded run that is not marked yet. It needs child run tracking and cannot be combined with
-                a custom `token`.
+                returning a recorded active run that is not marked yet. It needs child run tracking and cannot be
+                combined with a custom `token`.
 
         Returns:
             Info about the started Actor run.
@@ -1773,8 +1773,8 @@ class _ActorType:
                 e.g. with `client.resurrect()`, since its recorded status stays terminal. For a call with a `run_name`
                 that returns a recorded run, `True` and `False` replace the recorded value and `None` keeps it. Once the
                 child runs are being aborted, a call with it raises a `RuntimeError` instead of starting a new run or
-                returning a recorded run that is not marked yet. It needs child run tracking and cannot be combined with
-                a custom `token`.
+                returning a recorded active run that is not marked yet. It needs child run tracking and cannot be
+                combined with a custom `token`.
 
         Returns:
             Info about the started Actor run.

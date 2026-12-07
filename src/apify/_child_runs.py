@@ -397,7 +397,7 @@ class ChildRunRegistry:
         Raises:
             ValueError: If the run recorded under `key` was started with a different request.
             RuntimeError: If this Actor run is being aborted or is exiting, and `abort_with_parent` is set for a new
-                run, or for a recorded run that is not marked yet. No run is started or returned.
+                run, or for a recorded active run that is not marked yet. No run is started or returned.
         """
         # Errors name the run by the `run_name` the caller passed, not by its key.
         name = run_name_from_key(key) or key
@@ -416,11 +416,16 @@ class ChildRunRegistry:
                 if run is not None:
                     # A status that `update()` recorded during the lookup is at least as recent as the looked-up one.
                     current_record = self._get_records()[key]
-                    # A run marked only now could be missed by an abort that has read the records already.
-                    marks_run = bool(abort_with_parent) and not current_record.abort_with_parent
+                    status = run.status if current_record is record else current_record.status
+                    # A run marked only now could be missed by an abort that has read the records already. A finished
+                    # run needs no abort.
+                    marks_run = (
+                        bool(abort_with_parent)
+                        and not current_record.abort_with_parent
+                        and status not in TERMINAL_RUN_STATUSES
+                    )
                     self._check_not_aborting(name, abort_with_parent=marks_run, action='returned')
                     logger.info('Reattaching to child run "%s"', key, extra={'run_id': run.id, 'status': run.status})
-                    status = run.status if current_record is record else current_record.status
                     update: dict[str, Any] = {'status': status}
                     if abort_with_parent is not None:
                         update['abort_with_parent'] = abort_with_parent
