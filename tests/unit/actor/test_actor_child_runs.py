@@ -1380,6 +1380,55 @@ async def test_aborting_waits_for_a_named_start_in_flight() -> None:
     client.run.return_value.abort.assert_awaited_once_with(gracefully=True)
 
 
+async def test_aborting_waits_for_an_unnamed_start_in_flight() -> None:
+    """An unnamed marked start in flight when the parent is aborted has its run aborted once the run is recorded."""
+    client = Mock()
+    client.run.return_value.abort = AsyncMock(return_value=make_run('new-run', 'ABORTING'))
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def start_run() -> Run:
+        started.set()
+        await release.wait()
+        return make_run('new-run', 'READY')
+
+    async with Actor:
+        registry = ChildRunRegistry()
+        await registry.load()
+        start_task = asyncio.create_task(registry.start(client=client, start_run=start_run, abort_with_parent=True))
+        await started.wait()
+        abort_task = asyncio.create_task(registry.abort_runs_with_parent(client))
+        await asyncio.sleep(0)
+        assert not abort_task.done()
+        release.set()
+        await asyncio.gather(start_task, abort_task)
+
+    client.run.return_value.abort.assert_awaited_once_with(gracefully=True)
+
+
+async def test_aborting_does_not_wait_for_an_unmarked_start_in_flight(caplog: pytest.LogCaptureFixture) -> None:
+    """A start in flight without `abort_with_parent` does not hold up the abort of the child runs."""
+    client = Mock()
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def start_run() -> Run:
+        started.set()
+        await release.wait()
+        return make_run('new-run', 'READY')
+
+    async with Actor:
+        registry = ChildRunRegistry()
+        await registry.load()
+        start_task = asyncio.create_task(registry.start(client=client, start_run=start_run))
+        await started.wait()
+        await asyncio.wait_for(registry.abort_runs_with_parent(client), timeout=5)
+        release.set()
+        await start_task
+
+    assert 'Stopped waiting' not in caplog.text
+
+
 async def test_named_start_queued_behind_a_start_in_flight_returns_its_run_once_aborting() -> None:
     """A named start waiting on its name while the parent is aborted gets the run in flight, which is aborted."""
     client = Mock()
