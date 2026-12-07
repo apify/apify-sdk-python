@@ -3,86 +3,281 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from datetime import datetime
 from logging import getLogger
 from typing import TYPE_CHECKING, Any
 from weakref import WeakValueDictionary
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, ValidationError, model_serializer
 from pydantic.alias_generators import to_camel
 
+from apify_client._resource_clients import RunClientAsync
 from apify_client.errors import NotFoundError
+from apify_client.http_clients import StreamedRequestBody
+
+from apify._utils import docs_group
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
     from apify_client import ApifyClientAsync
-    from apify_client._models import Run
-    from apify_client._resource_clients import RunClientAsync
+    from apify_client._literals import ActorPermissionLevel
+    from apify_client._models import Run, WebhookRepresentation
 
     from apify.storages import KeyValueStore
 
 logger = getLogger(__name__)
 
-CHILD_RUNS_KEY = '__ACTOR_CHILD_RUNS'
-"""Key in the default key-value store under which the child run registry is persisted."""
-
-_SETTLING_STATUSES = frozenset({'ABORTING', 'TIMING-OUT'})
-"""Statuses that end as `ABORTED` / `TIMED-OUT` shortly, and are resurrectable once they do."""
-
-_RESURRECTABLE_STATUSES = frozenset({'ABORTED', 'TIMED-OUT'})
+CHILD_RUNS_KEY = 'APIFY_ACTOR_CHILD_RUNS'
+"""Key of the record in the default key-value store that holds the child run registry."""
 
 _ABORTED_STATUSES = frozenset({'ABORTING', 'ABORTED'})
+
+TERMINAL_RUN_STATUSES = frozenset({'SUCCEEDED', 'FAILED', 'ABORTED', 'TIMED-OUT'})
+"""Statuses of a run that is finished. A run in any other status is active."""
 
 _NOT_FOUND_GRACE_SECS = 3
 """How long a recorded run that the API reports as missing is looked up again before it counts as gone."""
 
 _NOT_FOUND_RETRY_INTERVAL_SECS = 0.25
 
+EXCESSIVE_CHILD_RUNS_THRESHOLD = 50
+"""Number of records above which the registry logs a warning about its size, once per process."""
 
-class ChildRunSnapshot(BaseModel):
-    """A child run as last observed by this Actor run."""
 
-    model_config = ConfigDict(populate_by_name=True, alias_generator=to_camel)
+def run_key(run_id: str) -> str:
+    """Return the registry key of a child run started without a run name."""
+    return f'run:{run_id}'
+
+
+def name_key(run_name: str) -> str:
+    """Return the registry key of a child run started with `run_name`."""
+    return f'name:{run_name}'
+
+
+def run_name_from_key(key: str) -> str | None:
+    """Return the run name in a registry key, or `None` for a key of another kind."""
+    kind, _, value = key.partition(':')
+    return value if kind == 'name' else None
+
+
+class ChildRunRecord(BaseModel):
+    """A child run as recorded in the child run registry of this Actor run.
+
+    Fields this SDK version does not know, e.g. written by a newer SDK before a metamorph, are kept.
+    """
+
+    model_config = ConfigDict(populate_by_name=True, alias_generator=to_camel, frozen=True, extra='allow')
 
     run_id: str
     """ID of the run."""
 
     status: str
-    """Last status of the run observed by this Actor run, or `LOST` once the platform no longer returned it."""
+    """Last status of the run observed by this Actor run. It can be out of date."""
 
-    started_at: datetime
-    """When the run started."""
+    abort_with_parent: bool
+    """Whether the run is aborted when this Actor run is gracefully aborted."""
 
+    checksum: str | None = None
+    """SHA-256 of the request a named run was started with. `None` for a run started without a run name."""
 
-class ChildRunRecord(ChildRunSnapshot):
-    """The current run tracked under a name in the child run registry, with the runs it replaced."""
-
-    checksum: str
-    """Hash of the Actor or task and the input the current run was started with."""
-
-    history: list[ChildRunSnapshot] = Field(default_factory=list)
-    """Earlier runs under this name that failed or went missing and were replaced by a new run, oldest first."""
-
-    abort_with_parent: bool = False
-    """Whether the current run is aborted when this Actor run is gracefully aborted."""
+    @model_serializer(mode='wrap')
+    def _serialize(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        # Only a missing checksum is left out. Unknown fields are kept as they are, also when they are null.
+        data = handler(self)
+        if self.checksum is None:
+            del data['checksum']
+        return data
 
 
-def checksum_request(*, actor_id: str | None, task_id: str | None, run_input: Any) -> str:
-    """Hash the Actor or task and the input of a named start, in the same JSON shape as the JS SDK."""
+@docs_group('Actor')
+class ChildRunClient(RunClientAsync):
+    """Client for a child run of this Actor run, as returned by `Actor.child_runs()`."""
+
+    def __init__(self, run_client: RunClientAsync, *, run_name: str | None, abort_with_parent: bool) -> None:
+        """Create the client from a client for the same run, with the settings of the API client that made it.
+
+        Args:
+            run_client: Client for the run, e.g. from `ApifyClientAsync.run()`.
+            run_name: The run name of the call that recorded the run, or `None` for a run started without one.
+            abort_with_parent: Whether the run is aborted together with this Actor run.
+        """
+        # The state of a resource client comes from the private settings of the API client, so it is copied.
+        vars(self).update(vars(run_client))
+        self._run_name = run_name
+        self._abort_with_parent = abort_with_parent
+
+    @property
+    def run_name(self) -> str | None:
+        """The run name of the call that recorded the run, or `None` for a run started without one."""
+        return self._run_name
+
+    @property
+    def abort_with_parent(self) -> bool:
+        """Whether the run is aborted together with this Actor run.
+
+        The value is a snapshot from the time of the `Actor.child_runs()` call that returned this client.
+        """
+        return self._abort_with_parent
+
+
+class _StoredRegistry(BaseModel):
+    """The child run registry as stored in a key-value store.
+
+    Top-level members this SDK version does not know are kept.
+    """
+
+    model_config = ConfigDict(extra='allow')
+
+    runs: dict[str, ChildRunRecord] = Field(default_factory=dict)
+
+
+async def _open_default_key_value_store() -> KeyValueStore:
+    # The Actor module imports this one.
+    from apify import Actor  # noqa: PLC0415
+
+    return await Actor.open_key_value_store()
+
+
+def _canonical_number(value: float) -> str:
+    """Serialize a finite float the way `Number.prototype.toString` of ECMAScript does, as RFC 8785 requires."""
+    if value == 0:
+        return '0'
+
+    sign = '-' if value < 0 else ''
+    mantissa, _, exponent = repr(abs(value)).partition('e')
+    integer_part, _, fraction_part = mantissa.partition('.')
+
+    # The value equals `0.<digits> * 10 ** point`.
+    all_digits = integer_part + fraction_part
+    significant_digits = all_digits.lstrip('0')
+    point = len(integer_part) + int(exponent or 0) - (len(all_digits) - len(significant_digits))
+    digits = significant_digits.rstrip('0')
+    digit_count = len(digits)
+
+    if digit_count <= point <= 21:  # noqa: PLR2004
+        return f'{sign}{digits}{"0" * (point - digit_count)}'
+    if 0 < point <= 21:  # noqa: PLR2004
+        return f'{sign}{digits[:point]}.{digits[point:]}'
+    if -6 < point <= 0:  # noqa: PLR2004
+        return f'{sign}0.{"0" * -point}{digits}'
+
+    exponent_sign = '+' if point > 0 else '-'
+    fraction = f'.{digits[1:]}' if digit_count > 1 else ''
+    return f'{sign}{digits[0]}{fraction}e{exponent_sign}{abs(point - 1)}'
+
+
+def _canonical_json(value: Any) -> str:
+    """Serialize a JSON value as canonical JSON (RFC 8785, JCS).
+
+    An integer too large for an IEEE 754 double is written with all its digits, since that is what the client sends.
+    """
+    if value is None:
+        return 'null'
+    if value is True:
+        return 'true'
+    if value is False:
+        return 'false'
+    if isinstance(value, str):
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        return _canonical_number(value)
+    if isinstance(value, (list, tuple)):
+        items = ','.join(_canonical_json(item) for item in value)
+        return f'[{items}]'
+    if isinstance(value, dict):
+        # RFC 8785 sorts the keys by their UTF-16 code units.
+        sorted_keys = sorted(value, key=lambda key: key.encode('utf-16-be', 'surrogatepass'))
+        members = [f'{json.dumps(key, ensure_ascii=False)}:{_canonical_json(value[key])}' for key in sorted_keys]
+        return f'{{{",".join(members)}}}'
+    raise TypeError(f'Cannot serialize a {type(value).__name__} value as canonical JSON.')
+
+
+def _to_json_input(run_input: Any, content_type: str | None) -> Any:
+    """Convert the input of a run to the JSON document the client sends to the API.
+
+    Raises:
+        TypeError: If the client would not send the input as JSON.
+    """
+    if content_type and 'application/json' not in content_type.lower():
+        raise TypeError(f'the content type of the input is {content_type!r}')
+    if isinstance(run_input, (str, bytes, bytearray)) or StreamedRequestBody.is_streamable(run_input):
+        raise TypeError(f'the input is a {type(run_input).__name__}')
+    serialized = json.dumps(run_input, ensure_ascii=False, allow_nan=False, default=str)
+    return json.loads(serialized)
+
+
+def checksum_run_options(
+    *,
+    build: str | None = None,
+    force_permission_level: ActorPermissionLevel | None = None,
+    webhooks: list[WebhookRepresentation] | None = None,
+) -> dict[str, Any]:
+    """Return the run options that enter the checksum and are set, under the names and with the values of the API.
+
+    Only the options that change which code runs, or what it is allowed to do, enter the checksum. The others, such
+    as the memory limit or the timeout, can differ between processes of this Actor run.
+
+    Args:
+        build: The Actor build to run.
+        force_permission_level: Permission level of the run.
+        webhooks: Ad-hoc webhooks of the run.
+    """
+    webhook_dicts = [webhook.model_dump(mode='json', by_alias=True, exclude_none=True) for webhook in webhooks or []]
+    options = {
+        'build': build,
+        'forcePermissionLevel': force_permission_level,
+        'webhooks': webhook_dicts or None,
+    }
+    return {name: value for name, value in options.items() if value is not None}
+
+
+def checksum_request(
+    *,
+    actor_id: str | None = None,
+    task_id: str | None = None,
+    run_input: Any = None,
+    content_type: str | None = None,
+    options: dict[str, Any] | None = None,
+    run_name: str | None = None,
+) -> str:
+    """Hash the Actor or task, the input, and the run options of a start, as the named child runs spec defines.
+
+    An input that the client would not send as JSON is left out, and a warning says that it was not checked.
+
+    Args:
+        actor_id: The Actor to start.
+        task_id: The task to start, in place of `actor_id`.
+        run_input: Input of the run.
+        content_type: Content type of the input.
+        options: Run options from `checksum_run_options`.
+        run_name: Run name of the call, used in the warning about an input that is not JSON.
+    """
     request: dict[str, Any] = (
         {'type': 'actor', 'id': actor_id} if actor_id is not None else {'type': 'task', 'id': task_id}
     )
-    if run_input is not None:
-        request['input'] = run_input
-    serialized = json.dumps(request, sort_keys=True, separators=(',', ':'), ensure_ascii=False, default=str)
-    return hashlib.sha256(serialized.encode()).hexdigest()
+    try:
+        json_input = _to_json_input(run_input, content_type)
+    except TypeError as exc:
+        logger.warning(
+            'The input of child run "%s" is not JSON (%s), so it was not checked against the recorded run',
+            run_name,
+            exc,
+        )
+        json_input = None
+    if json_input is not None:
+        request['input'] = json_input
+    if options:
+        request['options'] = options
+    serialized = _canonical_json(request)
+    return hashlib.sha256(serialized.encode('utf-8', 'surrogatepass')).hexdigest()
 
 
 async def _get_recorded_run(run_client: RunClientAsync) -> Run | None:
     """Fetch a recorded run, retrying a 404 for a few seconds.
 
-    A run started moments ago, e.g. by a concurrent call under the same name, may not be on every API replica yet,
+    A run started moments ago, e.g. by a concurrent call under the same key, may not be on every API replica yet,
     and treating it as gone would start a duplicate.
     """
     loop = asyncio.get_running_loop()
@@ -94,153 +289,175 @@ async def _get_recorded_run(run_client: RunClientAsync) -> Run | None:
         await asyncio.sleep(_NOT_FOUND_RETRY_INTERVAL_SECS)
 
 
-_records_adapter = TypeAdapter(dict[str, ChildRunRecord])
-
-
 class ChildRunRegistry:
-    """Persisted name -> run map that lets named child runs survive a migration or resurrection of the parent.
+    """Records every child run of this Actor run, so that a migration, reboot, or resurrection of it keeps them.
 
-    Every change is written to the key-value store right away. A hard kill of the parent between the platform
-    starting the child and that write can still orphan the child, since nothing but the platform knows about it.
+    The registry is kept in the default key-value store under the `APIFY_ACTOR_CHILD_RUNS` key. Every change is stored
+    once the write in progress finishes, together with the other changes made until then. A failed write is logged,
+    and the next change stores the registry again. A hard kill of the
+    parent between the platform starting the child and that write can still orphan the child, since nothing but the
+    platform knows about it.
     """
 
-    def __init__(self, open_key_value_store: Callable[[], Awaitable[KeyValueStore]]) -> None:
-        self._open_key_value_store = open_key_value_store
+    def __init__(self, *, enabled: bool = True, warn_on_excessive_runs: bool = True) -> None:
+        """Initialize a new instance.
+
+        Args:
+            enabled: Whether child run tracking is on.
+            warn_on_excessive_runs: Whether to log a warning once the registry holds too many records.
+        """
+        self._enabled = enabled
+        self._warn_on_excessive_runs = warn_on_excessive_runs
+        self._stored = _StoredRegistry()
         self._records: dict[str, ChildRunRecord] | None = None
+        """The `runs` member of the stored registry, once loaded."""
+        self._loaded = asyncio.Event()
+        """Set once the Actor has read the records from the key-value store, or has failed to."""
         self._lock = asyncio.Lock()
-        """Guards loading the records and writing them back to the key-value store."""
-        self._name_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
-        """Serializes `find_or_start` per name. A lock is dropped once no call under its name holds it."""
+        """Guards loading the registry and writing it."""
+        self._change_count = 0
+        """Number of changes made to the records in this process."""
+        self._written_change_count = 0
+        """Number of changes included in the last write of the registry that started."""
+        self._key_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+        """Serializes `find_or_start` per key. A lock is dropped once no call under its key holds it."""
         self._clients: dict[str, ApifyClientAsync] = {}
-        """Client the run under each name was last started or looked up with. Lost on a migration."""
+        """Client the run under each key was last started or looked up with. Lost with the process."""
         self._parent_aborting = False
         """Whether this Actor run is being gracefully aborted, after which no run marked `abort_with_parent` starts."""
+        self._warned_excessive_runs = False
+
+    @property
+    def is_enabled(self) -> bool:
+        """Whether child run tracking is on."""
+        return self._enabled
 
     async def find_or_start(
         self,
-        name: str,
+        key: str,
         *,
-        actor_id: str | None = None,
-        task_id: str | None = None,
-        run_input: Any,
+        checksum: str,
         client: ApifyClientAsync,
         start_run: Callable[[], Awaitable[Run]],
-        resurrect_run: Callable[[str], Awaitable[Run]],
         abort_with_parent: bool = False,
     ) -> tuple[Run, bool]:
-        """Return the run recorded under `name`, or start one when there is none to reuse.
+        """Return the run recorded under `key`, or start one when there is none.
 
-        A recorded run that is `READY` or `RUNNING` is reattached and one that `SUCCEEDED` is returned as is.
-        An `ABORTED` or `TIMED-OUT` run is resurrected, since Actors are expected to resume from their state.
-        A `FAILED` run, or one the API no longer knows, is replaced by a new run under the same name, for any Actor,
-        task or input.
+        A recorded run is returned in whatever status it is in. Only a recorded run that the API no longer knows is
+        replaced by a new run under the same key.
 
         Args:
-            name: Name of the child run, unique within the parent run.
-            actor_id: The Actor to start.
-            task_id: The task to start, in place of `actor_id`.
-            run_input: Input of the run. The recorded run is reused only if it was started with the same Actor or task
-                and input.
+            key: Key of the child run, unique within the parent run.
+            checksum: Hash of the request from `checksum_request`. The recorded run is returned only if it was
+                started with the same request.
             client: Client used to look up the recorded run.
             start_run: Starts a new run of the Actor or task.
-            resurrect_run: Resurrects the recorded run, given its ID.
             abort_with_parent: Whether to abort the run when this Actor run is gracefully aborted. It replaces the value
-                recorded under `name`.
+                recorded under `key`.
 
         Returns:
             The run, and whether it was newly started.
 
         Raises:
-            ValueError: If the recorded run would be reused, but was started for a different Actor, task or input.
+            ValueError: If the run recorded under `key` was started with a different request.
             RuntimeError: If `abort_with_parent` is set and this Actor run is being gracefully aborted. No run is
-                started, resurrected or reattached.
+                started or returned.
         """
-        checksum = checksum_request(actor_id=actor_id, task_id=task_id, run_input=run_input)
-
-        async with self._name_locks.setdefault(name, asyncio.Lock()):
+        # Errors name the run by the `run_name` the caller passed, not by its key.
+        name = run_name_from_key(key) or key
+        async with self._key_locks.setdefault(key, asyncio.Lock()):
             if abort_with_parent and self._parent_aborting:
                 raise RuntimeError(
                     f'Child run "{name}" with `abort_with_parent` was not started, since this Actor run is being '
                     'aborted.'
                 )
 
-            records = await self._load()
-            record = records.get(name)
+            record = self._get_records().get(key)
 
-            if record is None:
-                run = await self._start(
-                    name, checksum=checksum, start_run=start_run, history=[], abort_with_parent=abort_with_parent
-                )
-                self._clients[name] = client
-                return run, True
+            if record is not None:
+                if record.checksum != checksum:
+                    raise ValueError(
+                        f'The run name "{name}" was already used for a different Actor, task, input or run options. '
+                        'Use a unique `run_name` for each child run.'
+                    )
 
-            run_client = client.run(record.run_id)
-            run = await _get_recorded_run(run_client)
+                run = await _get_recorded_run(client.run(record.run_id))
 
-            if run is not None and run.status in _SETTLING_STATUSES:
-                run = await run_client.wait_for_finish()
+                if run is not None:
+                    logger.info('Reattaching to child run "%s"', key, extra={'run_id': run.id, 'status': run.status})
+                    # A status that `update()` recorded during the lookup is at least as recent as the looked-up one.
+                    current_record = self._get_records()[key]
+                    status = run.status if current_record is record else current_record.status
+                    updated_record = current_record.model_copy(
+                        update={'status': status, 'abort_with_parent': abort_with_parent}
+                    )
+                    if updated_record != current_record:
+                        await self._store(key, updated_record)
+                    self._clients[key] = client
+                    return run, False
 
-            if run is None or run.status == 'FAILED':
-                replaced = ChildRunSnapshot(
-                    run_id=record.run_id,
-                    status=run.status if run is not None else 'LOST',
-                    started_at=record.started_at,
-                )
-                run = await self._start(
-                    name,
-                    checksum=checksum,
-                    start_run=start_run,
-                    history=[*record.history, replaced],
-                    abort_with_parent=abort_with_parent,
-                )
-                self._clients[name] = client
-                return run, True
-
-            if record.checksum != checksum:
-                raise ValueError(
-                    f'The run name "{name}" was already used for a different Actor, task or input. '
-                    'Use a unique `run_name` for each child run.'
+                logger.warning(
+                    'Child run "%s" no longer exists, starting a new run in its place',
+                    key,
+                    extra={'run_id': record.run_id},
                 )
 
-            if record.abort_with_parent != abort_with_parent:
-                await self._save(name, record.model_copy(update={'abort_with_parent': abort_with_parent}))
+            run = await start_run()
+            new_record = ChildRunRecord(
+                run_id=run.id,
+                status=run.status,
+                abort_with_parent=abort_with_parent,
+                checksum=checksum,
+            )
+            await self._store(key, new_record)
+            self._clients[key] = client
+            return run, True
 
-            if run.status in _RESURRECTABLE_STATUSES:
-                logger.info('Resurrecting child run "%s"', name, extra={'run_id': run.id, 'status': run.status})
-                run = await resurrect_run(run.id)
-            else:
-                logger.info('Reattaching to child run "%s"', name, extra={'run_id': run.id, 'status': run.status})
+    async def record(self, run: Run, *, client: ApifyClientAsync) -> str:
+        """Record a run started without a run name.
 
-            await self.update(name, run)
-            self._clients[name] = client
-            return run, False
+        Args:
+            run: The run as returned by the start request.
+            client: Client the run was started with.
 
-    def run_clients(self, default_client: ApifyClientAsync) -> dict[str, RunClientAsync]:
-        """Return a client for the current run under each recorded name.
+        Returns:
+            Key of the run in the registry.
+        """
+        key = run_key(run.id)
+        await self._store(key, ChildRunRecord(run_id=run.id, status=run.status, abort_with_parent=False))
+        self._clients[key] = client
+        return key
 
-        Each client comes from the client its name was last started or looked up with in this process, so a run started
+    def child_runs(self, default_client: ApifyClientAsync) -> list[ChildRunClient]:
+        """Return a client for every recorded run, in recording order.
+
+        Each client comes from the client its key was last started or looked up with in this process, so a run started
         with a custom token uses that token.
 
         Args:
-            default_client: Client used for a name not started or looked up in this process, e.g. one recorded before a
-                migration.
+            default_client: Client used for a key not started or looked up in this process, e.g. one recorded by
+                an earlier process of this Actor run.
         """
-        return {
-            name: self._clients.get(name, default_client).run(record.run_id)
-            for name, record in (self._records or {}).items()
-        }
+        child_runs: list[ChildRunClient] = []
+        for key, record in self._get_records().items():
+            run_client = self._clients.get(key, default_client).run(record.run_id)
+            child_run = ChildRunClient(
+                run_client, run_name=run_name_from_key(key), abort_with_parent=record.abort_with_parent
+            )
+            child_runs.append(child_run)
+        return child_runs
 
-    async def update(self, name: str, run: Run) -> None:
-        """Record the latest observed status of the run recorded under `name`.
+    async def update(self, key: str, run: Run) -> None:
+        """Record the latest observed status of the run recorded under `key`.
 
         Args:
-            name: Name of the child run.
-            run: The run as just returned by the API. Nothing is recorded unless it is the current run under `name`.
+            key: Key of the child run.
+            run: The run as just returned by the API. Nothing is recorded unless it is the run under `key`.
         """
-        record = (await self._load()).get(name)
+        record = self._get_records().get(key)
         if record is None or record.run_id != run.id or record.status == run.status:
             return
-        await self._save(name, record.model_copy(update={'status': run.status}))
+        await self._store(key, record.model_copy(update={'status': run.status}))
 
     async def abort_runs_with_parent(self, client: ApifyClientAsync) -> None:
         """Gracefully abort every recorded run marked `abort_with_parent`, and refuse to start any more of them.
@@ -250,72 +467,104 @@ class ChildRunRegistry:
         the start records it.
 
         Args:
-            client: Client used for a name not started or looked up in this process, e.g. after a migration.
+            client: Client used for a key not started or looked up in this process, e.g. one recorded by an earlier
+                process of this Actor run.
         """
         self._parent_aborting = True
-        records = await self._load()
-        # Names with a start in flight are not recorded yet, so their locks are awaited too.
-        await asyncio.gather(*(self._abort(name, client) for name in {*records, *self._name_locks}))
+        # The event can arrive before the Actor has loaded the registry.
+        await self._loaded.wait()
+        # Tracking is off, or the Actor failed to load the registry, so it knows no runs to abort.
+        if self._records is None:
+            return
+        # Keys with a start in flight are not recorded yet, so their locks are awaited too.
+        await asyncio.gather(*(self._abort(key, client) for key in {*self._records, *self._key_locks}))
 
-    async def _abort(self, name: str, default_client: ApifyClientAsync) -> None:
-        async with self._name_locks.setdefault(name, asyncio.Lock()):
-            record = (await self._load()).get(name)
+    async def _abort(self, key: str, default_client: ApifyClientAsync) -> None:
+        async with self._key_locks.setdefault(key, asyncio.Lock()):
+            record = self._get_records().get(key)
             if record is None or not record.abort_with_parent:
                 return
-            run_client = self._clients.get(name, default_client).run(record.run_id)
+            run_client = self._clients.get(key, default_client).run(record.run_id)
             try:
                 run = await run_client.abort(gracefully=True)
             except NotFoundError:
-                logger.debug('Child run "%s" no longer exists', name, extra={'run_id': record.run_id})
+                logger.debug('Child run "%s" no longer exists', key, extra={'run_id': record.run_id})
             except Exception:
-                logger.exception('Failed to abort child run "%s"', name, extra={'run_id': record.run_id})
+                logger.exception('Failed to abort child run "%s"', key, extra={'run_id': record.run_id})
             else:
                 if run.status in _ABORTED_STATUSES:
-                    logger.info('Aborted child run "%s" with the parent', name, extra={'run_id': record.run_id})
+                    logger.info('Aborted child run "%s" with the parent', key, extra={'run_id': record.run_id})
 
-    async def _start(
-        self,
-        name: str,
-        *,
-        checksum: str,
-        start_run: Callable[[], Awaitable[Run]],
-        history: list[ChildRunSnapshot],
-        abort_with_parent: bool,
-    ) -> Run:
-        run = await start_run()
-        record = ChildRunRecord(
-            run_id=run.id,
-            status=run.status,
-            started_at=run.started_at,
-            checksum=checksum,
-            history=history,
-            abort_with_parent=abort_with_parent,
-        )
-        await self._save(name, record)
-        return run
+    async def load(self) -> None:
+        """Read the records from the key-value store, replacing any read before. Does nothing with tracking off.
 
-    async def load(self) -> dict[str, ChildRunRecord]:
-        """Read the records from the default key-value store, replacing any read before."""
+        Raises:
+            ValueError: If the stored registry is malformed.
+        """
         async with self._lock:
-            key_value_store = await self._open_key_value_store()
-            stored = await key_value_store.get_value(CHILD_RUNS_KEY)
             try:
-                self._records = _records_adapter.validate_python(stored or {})
-            except ValidationError as exc:
-                raise ValueError(
-                    f'The child run registry under the "{CHILD_RUNS_KEY}" key in the default key-value store '
-                    'is malformed.'
-                ) from exc
-            return self._records
+                if self._enabled:
+                    key_value_store = await _open_default_key_value_store()
+                    stored = await key_value_store.get_value(CHILD_RUNS_KEY)
+                    try:
+                        self._stored = _StoredRegistry.model_validate({} if stored is None else stored)
+                    except ValidationError as exc:
+                        raise ValueError(
+                            f'The child run registry under the "{CHILD_RUNS_KEY}" key in the key-value store is '
+                            'malformed.'
+                        ) from exc
+                    self._records = self._stored.runs
+                    self._warn_if_excessive()
+            finally:
+                self._loaded.set()
 
-    async def _load(self) -> dict[str, ChildRunRecord]:
-        return self._records if self._records is not None else await self.load()
+    def stop_waiting_for_load(self) -> None:
+        """Release an abort of the child runs that waits for the registry, when the Actor fails before it loads it."""
+        self._loaded.set()
 
-    async def _save(self, name: str, record: ChildRunRecord) -> None:
-        records = await self._load()
-        key_value_store = await self._open_key_value_store()
+    def _get_records(self) -> dict[str, ChildRunRecord]:
+        if self._records is None:
+            raise RuntimeError('The child run registry is not loaded.')
+        return self._records
+
+    async def _store(self, key: str, record: ChildRunRecord) -> None:
+        """Put `record` under `key`, and store the registry.
+
+        The record is put in place before the first `await`, so a caller that reads a record and stores a changed copy
+        of it undoes no concurrent change. The registry is written once the write in progress finishes, and the changes
+        made until then are written together.
+
+        A failed write is logged and does not raise, since the run it records may already be started, and a caller that
+        retries would start a duplicate. The record stays in memory, and the next change stores it again.
+        """
+        self._get_records()[key] = record
+        self._warn_if_excessive()
+        self._change_count += 1
+        change = self._change_count
+
         async with self._lock:
-            records[name] = record
-            await key_value_store.set_value(
-                CHILD_RUNS_KEY, _records_adapter.dump_python(records, by_alias=True, mode='json')
-            )
+            # A write that started after this change has written it.
+            if self._written_change_count >= change:
+                return
+            self._written_change_count = self._change_count
+            registry = self._stored.model_dump(mode='json', by_alias=True)
+            try:
+                key_value_store = await _open_default_key_value_store()
+                await key_value_store.set_value(CHILD_RUNS_KEY, registry)
+            except Exception:
+                logger.exception('Failed to store the child run registry, the next change stores it again')
+
+    def _warn_if_excessive(self) -> None:
+        if (
+            not self._warn_on_excessive_runs
+            or self._warned_excessive_runs
+            or len(self._get_records()) <= EXCESSIVE_CHILD_RUNS_THRESHOLD
+        ):
+            return
+        self._warned_excessive_runs = True
+        logger.warning(
+            'Too many child runs (%d). Tracking them can cause performance issues and excessive key-value store '
+            'usage. Turn child run tracking off with `Actor(track_child_runs=False)`, or mute this warning with '
+            '`Actor(disable_excessive_child_run_warning=True)`.',
+            len(self._get_records()),
+        )
