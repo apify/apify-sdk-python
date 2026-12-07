@@ -383,10 +383,13 @@ class ChildRunRegistry:
 
                 if run is not None:
                     logger.info('Reattaching to child run "%s"', key, extra={'run_id': run.id, 'status': run.status})
-                    updated_record = record.model_copy(
-                        update={'status': run.status, 'abort_with_parent': abort_with_parent}
+                    # A status that `update()` recorded during the lookup is at least as recent as the looked-up one.
+                    current_record = self._get_records()[key]
+                    status = run.status if current_record is record else current_record.status
+                    updated_record = current_record.model_copy(
+                        update={'status': status, 'abort_with_parent': abort_with_parent}
                     )
-                    if updated_record != record:
+                    if updated_record != current_record:
                         await self._store(key, updated_record)
                     self._clients[key] = client
                     return run, False

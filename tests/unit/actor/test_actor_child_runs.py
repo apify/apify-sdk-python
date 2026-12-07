@@ -1751,6 +1751,27 @@ async def test_failed_registry_store_does_not_fail_the_start(
     assert 'Failed to store the child run registry' in caplog.text
 
 
+async def test_reattach_keeps_status_recorded_during_lookup(
+    apify_client_async_patcher: ApifyClientAsyncPatcher,
+) -> None:
+    """A status recorded while a named start looks up the recorded run is not replaced by the looked-up status."""
+
+    async def get_run(*_args: Any, **_kwargs: Any) -> Run:
+        await Actor._child_run_registry.update(name_key('scrape-eu'), make_run('old-run', 'SUCCEEDED'))
+        return make_run('old-run', 'RUNNING')
+
+    apify_client_async_patcher.patch('run', 'get', replacement_method=get_run)
+
+    async with Actor:
+        await record_child_run('scrape-eu', 'old-run')
+        run = await Actor.start('some-actor', run_name='scrape-eu', abort_with_parent=True)
+        record = Actor._child_run_registry._get_records()[name_key('scrape-eu')]
+
+    assert run.status == 'RUNNING'
+    assert record.status == 'SUCCEEDED'
+    assert record.abort_with_parent is True
+
+
 async def test_changes_during_a_registry_write_are_written_together(monkeypatch: pytest.MonkeyPatch) -> None:
     """The records stored while a registry write is in progress are written together, in one more write."""
     async with Actor:
