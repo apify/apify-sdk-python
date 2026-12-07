@@ -1200,6 +1200,7 @@ class _ActorType:
             _warn_max_items_deprecated()
 
         client = self.new_client(token=token) if token else self.apify_client
+        client_webhooks = to_client_representations(webhooks)
 
         actor_client = client.actor(actor_id)
         run, _, _ = await self._start_child_run(
@@ -1216,7 +1217,7 @@ class _ActorType:
                 memory_mbytes=memory_mbytes,
                 run_timeout=self._resolve_run_timeout(timeout),
                 force_permission_level=force_permission_level,
-                webhooks=to_client_representations(webhooks),
+                webhooks=client_webhooks,
             ),
             actor_id=actor_id,
             run_input=run_input,
@@ -1224,7 +1225,7 @@ class _ActorType:
             options=checksum_run_options(
                 build=build,
                 force_permission_level=force_permission_level,
-                webhooks=to_client_representations(webhooks),
+                webhooks=client_webhooks,
             ),
             abort_with_parent=abort_with_parent,
         )
@@ -1400,6 +1401,7 @@ class _ActorType:
             _warn_max_items_deprecated()
 
         client = self.new_client(token=token) if token else self.apify_client
+        client_webhooks = to_client_representations(webhooks)
 
         actor_client = client.actor(actor_id)
         started_run, key, is_new = await self._start_child_run(
@@ -1416,7 +1418,7 @@ class _ActorType:
                 memory_mbytes=memory_mbytes,
                 run_timeout=self._resolve_run_timeout(timeout),
                 force_permission_level=force_permission_level,
-                webhooks=to_client_representations(webhooks),
+                webhooks=client_webhooks,
                 # A request that times out is retried, and a retried start request can start a second run.
                 timeout='no_timeout',
             ),
@@ -1426,7 +1428,7 @@ class _ActorType:
             options=checksum_run_options(
                 build=build,
                 force_permission_level=force_permission_level,
-                webhooks=to_client_representations(webhooks),
+                webhooks=client_webhooks,
             ),
             abort_with_parent=abort_with_parent,
         )
@@ -1627,6 +1629,7 @@ class _ActorType:
             _warn_max_items_deprecated()
 
         client = self.new_client(token=token) if token else self.apify_client
+        client_webhooks = to_client_representations(webhooks)
 
         task_client = client.task(task_id)
         run, _, _ = await self._start_child_run(
@@ -1641,11 +1644,11 @@ class _ActorType:
                 restart_on_error=restart_on_error,
                 memory_mbytes=memory_mbytes,
                 run_timeout=self._resolve_run_timeout(timeout),
-                webhooks=to_client_representations(webhooks),
+                webhooks=client_webhooks,
             ),
             task_id=task_id,
             run_input=task_input,
-            options=checksum_run_options(build=build, webhooks=to_client_representations(webhooks)),
+            options=checksum_run_options(build=build, webhooks=client_webhooks),
             abort_with_parent=abort_with_parent,
         )
         return run
@@ -1728,6 +1731,7 @@ class _ActorType:
             _warn_max_items_deprecated()
 
         client = self.new_client(token=token) if token else self.apify_client
+        client_webhooks = to_client_representations(webhooks)
 
         task_client = client.task(task_id)
         started_run, key, is_new = await self._start_child_run(
@@ -1742,13 +1746,13 @@ class _ActorType:
                 restart_on_error=restart_on_error,
                 memory_mbytes=memory_mbytes,
                 run_timeout=self._resolve_run_timeout(timeout),
-                webhooks=to_client_representations(webhooks),
+                webhooks=client_webhooks,
                 # A request that times out is retried, and a retried start request can start a second run.
                 timeout='no_timeout',
             ),
             task_id=task_id,
             run_input=task_input,
-            options=checksum_run_options(build=build, webhooks=to_client_representations(webhooks)),
+            options=checksum_run_options(build=build, webhooks=client_webhooks),
             abort_with_parent=abort_with_parent,
         )
         # An earlier process of this Actor run already streamed the start of the log of a recorded run.
