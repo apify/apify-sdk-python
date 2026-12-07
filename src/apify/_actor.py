@@ -959,8 +959,8 @@ class _ActorType:
         This is relevant only for the pay-per-event pricing model.
 
         When `count` exceeds the remaining budget, `charged_count` reports only the events that fit. On the platform,
-        the full `count` of a priced event is still sent to the API, which bills events only up to the run's maximum
-        total charge and then terminates the run.
+        the API receives the full `count` of a priced event and bills events only up to the run's maximum total charge,
+        then terminates the run.
 
         Args:
             event_name: Name of the event to be charged for.

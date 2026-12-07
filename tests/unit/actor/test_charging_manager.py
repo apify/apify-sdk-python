@@ -731,7 +731,7 @@ async def test_charge_deduplicates_idempotency_key_off_platform(mock_client: Mag
         mock_client.run.return_value.charge.assert_not_awaited()
 
 
-async def test_charge_registers_the_count_limited_by_the_budget(mock_client: MagicMock) -> None:
+async def test_charge_over_budget_registers_full_count(mock_client: MagicMock) -> None:
     """Test that a charge over the remaining budget reports what fits, while the full count is sent and counted."""
     pricing_info = _make_ppe_pricing_info({'search': Decimal('1.00')})
     config = _make_config(
@@ -796,8 +796,8 @@ async def test_charge_over_budget_reports_only_what_fits(
         mock_client.run.return_value.charge.assert_not_called()
 
 
-async def test_charge_over_budget_still_reaches_the_platform(mock_client: MagicMock) -> None:
-    """A run whose counts already exceed the budget still sends its charges to the platform, once per key."""
+async def test_charge_over_budget_reaches_the_platform(mock_client: MagicMock) -> None:
+    """A run whose counts already exceed the budget sends its charges to the platform, once per key."""
     config = _make_platform_ppe_config(charged_event_counts={'search': 1_000_000})
     cm = ChargingManagerImplementation(config, mock_client)
     async with cm:

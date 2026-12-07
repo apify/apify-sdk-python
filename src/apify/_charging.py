@@ -114,8 +114,8 @@ class ChargingManager(Protocol):
         This is relevant only for the pay-per-event pricing model.
 
         When `count` exceeds the remaining budget, `charged_count` reports only the events that fit. On the platform,
-        the full `count` of a priced event is still sent to the API, which bills events only up to the run's maximum
-        total charge and then terminates the run.
+        the API receives the full `count` of a priced event and bills events only up to the run's maximum total charge,
+        then terminates the run.
 
         Args:
             event_name: Name of the event to be charged for.
@@ -132,7 +132,11 @@ class ChargingManager(Protocol):
         """
 
     def calculate_total_charged_amount(self) -> Decimal:
-        """Calculate the total amount of money charged for pay-per-event events so far."""
+        """Calculate the total price of the pay-per-event events counted so far.
+
+        The total includes the full `count` of every charge, so past the budget it can exceed the maximum total charge,
+        which caps what the platform bills.
+        """
 
     def calculate_max_event_charge_count_within_limit(self, event_name: str) -> int | None:
         """Calculate how many instances of an event can be charged before we reach the configured limit.
@@ -149,6 +153,8 @@ class ChargingManager(Protocol):
 
     def get_charged_event_count(self, event_name: str) -> int:
         """Get the number of events with the given name that were charged so far.
+
+        The number includes the full `count` of every charge, including events beyond the budget that are not billed.
 
         Args:
             event_name: Name of the inspected event.
@@ -198,7 +204,7 @@ class ChargeResult:
     """If true, no more events of this type can be charged within the limit."""
 
     charged_count: int
-    """Total amount of charged events - may be lower than the requested amount."""
+    """Number of the charged events that fit within the remaining budget - may be lower than the requested amount."""
 
     chargeable_within_limit: dict[str, int | None]
     """How many events of each known type can still be charged within the limit."""
@@ -475,7 +481,7 @@ class ChargingManagerImplementation(ChargingManager):
                 )
 
             # If it is not possible to charge the full amount, log that fact
-            if 0 < charged_count < count:
+            if charged_count < count:
                 subject = 'instance' if count == 1 else 'instances'
                 logger.info(
                     "Charging %d %s of '%s' event would exceed max_total_charge_usd - only %d events were charged",
