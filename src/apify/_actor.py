@@ -86,8 +86,9 @@ _ensure_context = ensure_context('_active')
 
 def _warn_child_runs_experimental() -> None:
     warnings.warn(
-        'Child run features (`run_name`, `abort_with_parent` and `Actor.child_runs()`) are experimental. Their '
-        'behavior and interface may change in future versions.',
+        'Child run features (`run_name`, `abort_with_parent`, `Actor.child_runs()` and '
+        '`Configuration.auto_memoize_child_runs`) are experimental. Their behavior and interface may change in future '
+        'versions.',
         UserWarning,
         # This helper, the SDK method, and its `ensure_context` wrapper sit between the warning and the caller.
         stacklevel=4,
@@ -213,6 +214,9 @@ class _ActorType:
 
         self._is_rebooting = False
         """Whether the Actor is currently rebooting."""
+
+        self._is_metamorphing = False
+        """Whether the Actor run was metamorphed into another Actor."""
 
         self._is_exiting = False
         """Whether the Actor is currently exiting."""
@@ -369,7 +373,8 @@ class _ActorType:
             self._child_run_registry.close()
             await self._child_run_registry.wait_for_starts_in_flight()
 
-            if self._child_run_registry.is_enabled:
+            # After a reboot or metamorph, the run goes on in a new container, which still needs its child runs.
+            if self._child_run_registry.is_enabled and not self._is_rebooting and not self._is_metamorphing:
                 await self._abort_child_runs()
 
             if self.status_message is not None:
@@ -410,6 +415,8 @@ class _ActorType:
         finally:
             self._internal_listeners.close()
             self._active = False
+            self._is_rebooting = False
+            self._is_metamorphing = False
             self._child_run_registry.reset_abort()
 
         if reraise_control_flow:
@@ -1192,29 +1199,32 @@ class _ActorType:
                 the Actor run which can be used to receive a notification, e.g. when the Actor finished or failed.
                 If you already have a webhook set up for the Actor or task, you do not have to add it again here.
             run_name: Optional name of the child run, unique within this Actor run. Every child run is recorded in the
-                child run registry, and a later call with the same name returns the run recorded under it, also after
-                a migration, reboot or resurrection of this Actor. The recorded run is returned in whatever status it
-                is in, and a new run is started only when nothing is recorded under the name, or the recorded run no
-                longer exists. Using `run_name` for a different Actor, task, input, `build`, `force_permission_level`
-                or `webhooks` raises a `ValueError`. An input that is not sent as JSON is not checked, and a warning is
-                logged. It raises a `ValueError` with child run tracking off. Named child runs are experimental, so
-                their behavior and interface may change in future versions.
-            abort_with_parent: If true, the child run is gracefully aborted when this Actor run receives the
-                `ABORTING` event, or exits with any exit code (`Actor.exit()`, `Actor.fail()`, or leaving
-                `async with Actor`, also with an exception), also after a migration, reboot or resurrection. A forced
-                abort, a timeout, an out-of-memory kill or a process that ends without `Actor.exit()` leaves the child
-                running, and so does a child resurrected outside these methods, e.g. with `client.resurrect()`, since
-                its recorded status stays terminal. For a call with a `run_name` that returns a recorded run, `True`
-                and `False` replace the recorded value and `None` keeps it. Once the child runs are being aborted,
-                a call that would start a new run with it raises a `RuntimeError`. It needs child run tracking and
-                cannot be combined with a custom `token`.
+                child run registry, and a later call with the same name returns the run recorded under it, also after a
+                migration, reboot or resurrection of this Actor. The recorded run is returned in whatever status it is
+                in, and a new run is started only when nothing is recorded under the name, or the recorded run no longer
+                exists. Using `run_name` for a different Actor, task, input, `build`, `force_permission_level` or
+                `webhooks` raises a `ValueError`. An input that is not sent as JSON is not checked, and a warning is
+                logged. With `Configuration.auto_memoize_child_runs`, a call without `run_name` gets an implicit run
+                name derived from these same values, so an identical call returns the recorded run, and an input that is
+                not sent as JSON raises a `TypeError`. It raises a `ValueError` with child run tracking off. Named child
+                runs are experimental, so their behavior and interface may change in future versions.
+            abort_with_parent: If true, the child run is gracefully aborted when this Actor run receives the `ABORTING`
+                event, or exits with any exit code (`Actor.exit()`, `Actor.fail()`, or leaving `async with Actor`, also
+                with an exception), also after a migration, reboot or resurrection. A forced abort, a timeout, an
+                out-of-memory kill, a process that ends without `Actor.exit()` or the exit after `Actor.reboot()` or
+                `Actor.metamorph()` leaves the child running, and so does a child resurrected outside these methods,
+                e.g. with `client.resurrect()`, since its recorded status stays terminal. For a call with a `run_name`
+                that returns a recorded run, `True` and `False` replace the recorded value and `None` keeps it. Once the
+                child runs are being aborted, a call with it raises a `RuntimeError` instead of starting a new run or
+                returning a recorded active run that is not marked yet. It needs child run tracking and cannot be
+                combined with a custom `token`.
 
         Returns:
             Info about the started Actor run
         """
         self._check_child_run_options(run_name=run_name, abort_with_parent=abort_with_parent, token=token)
 
-        if run_name is not None:
+        if run_name is not None or self.configuration.auto_memoize_child_runs:
             _warn_child_runs_experimental()
 
         if max_items is not None:
@@ -1397,29 +1407,32 @@ class _ActorType:
                 default logger will be used. Setting `None` will disable any log propagation. Passing custom logger
                 will redirect logs to the provided logger.
             run_name: Optional name of the child run, unique within this Actor run. Every child run is recorded in the
-                child run registry, and a later call with the same name returns the run recorded under it, also after
-                a migration, reboot or resurrection of this Actor. The recorded run is returned in whatever status it
-                is in, and a new run is started only when nothing is recorded under the name, or the recorded run no
-                longer exists. Using `run_name` for a different Actor, task, input, `build`, `force_permission_level`
-                or `webhooks` raises a `ValueError`. An input that is not sent as JSON is not checked, and a warning is
-                logged. It raises a `ValueError` with child run tracking off. Named child runs are experimental, so
-                their behavior and interface may change in future versions.
-            abort_with_parent: If true, the child run is gracefully aborted when this Actor run receives the
-                `ABORTING` event, or exits with any exit code (`Actor.exit()`, `Actor.fail()`, or leaving
-                `async with Actor`, also with an exception), also after a migration, reboot or resurrection. A forced
-                abort, a timeout, an out-of-memory kill or a process that ends without `Actor.exit()` leaves the child
-                running, and so does a child resurrected outside these methods, e.g. with `client.resurrect()`, since
-                its recorded status stays terminal. For a call with a `run_name` that returns a recorded run, `True`
-                and `False` replace the recorded value and `None` keeps it. Once the child runs are being aborted,
-                a call that would start a new run with it raises a `RuntimeError`. It needs child run tracking and
-                cannot be combined with a custom `token`.
+                child run registry, and a later call with the same name returns the run recorded under it, also after a
+                migration, reboot or resurrection of this Actor. The recorded run is returned in whatever status it is
+                in, and a new run is started only when nothing is recorded under the name, or the recorded run no longer
+                exists. Using `run_name` for a different Actor, task, input, `build`, `force_permission_level` or
+                `webhooks` raises a `ValueError`. An input that is not sent as JSON is not checked, and a warning is
+                logged. With `Configuration.auto_memoize_child_runs`, a call without `run_name` gets an implicit run
+                name derived from these same values, so an identical call returns the recorded run, and an input that is
+                not sent as JSON raises a `TypeError`. It raises a `ValueError` with child run tracking off. Named child
+                runs are experimental, so their behavior and interface may change in future versions.
+            abort_with_parent: If true, the child run is gracefully aborted when this Actor run receives the `ABORTING`
+                event, or exits with any exit code (`Actor.exit()`, `Actor.fail()`, or leaving `async with Actor`, also
+                with an exception), also after a migration, reboot or resurrection. A forced abort, a timeout, an
+                out-of-memory kill, a process that ends without `Actor.exit()` or the exit after `Actor.reboot()` or
+                `Actor.metamorph()` leaves the child running, and so does a child resurrected outside these methods,
+                e.g. with `client.resurrect()`, since its recorded status stays terminal. For a call with a `run_name`
+                that returns a recorded run, `True` and `False` replace the recorded value and `None` keeps it. Once the
+                child runs are being aborted, a call with it raises a `RuntimeError` instead of starting a new run or
+                returning a recorded active run that is not marked yet. It needs child run tracking and cannot be
+                combined with a custom `token`.
 
         Returns:
             Info about the started Actor run.
         """
         self._check_child_run_options(run_name=run_name, abort_with_parent=abort_with_parent, token=token)
 
-        if run_name is not None:
+        if run_name is not None or self.configuration.auto_memoize_child_runs:
             _warn_child_runs_experimental()
 
         if max_items is not None:
@@ -1639,29 +1652,32 @@ class _ActorType:
                 be used to receive a notification, e.g. when the Actor finished or failed. If you already have
                 a webhook set up for the Actor, you do not have to add it again here.
             run_name: Optional name of the child run, unique within this Actor run. Every child run is recorded in the
-                child run registry, and a later call with the same name returns the run recorded under it, also after
-                a migration, reboot or resurrection of this Actor. The recorded run is returned in whatever status it
-                is in, and a new run is started only when nothing is recorded under the name, or the recorded run no
-                longer exists. Using `run_name` for a different Actor, task, input, `build`, `force_permission_level`
-                or `webhooks` raises a `ValueError`. An input that is not sent as JSON is not checked, and a warning is
-                logged. It raises a `ValueError` with child run tracking off. Named child runs are experimental, so
-                their behavior and interface may change in future versions.
-            abort_with_parent: If true, the child run is gracefully aborted when this Actor run receives the
-                `ABORTING` event, or exits with any exit code (`Actor.exit()`, `Actor.fail()`, or leaving
-                `async with Actor`, also with an exception), also after a migration, reboot or resurrection. A forced
-                abort, a timeout, an out-of-memory kill or a process that ends without `Actor.exit()` leaves the child
-                running, and so does a child resurrected outside these methods, e.g. with `client.resurrect()`, since
-                its recorded status stays terminal. For a call with a `run_name` that returns a recorded run, `True`
-                and `False` replace the recorded value and `None` keeps it. Once the child runs are being aborted,
-                a call that would start a new run with it raises a `RuntimeError`. It needs child run tracking and
-                cannot be combined with a custom `token`.
+                child run registry, and a later call with the same name returns the run recorded under it, also after a
+                migration, reboot or resurrection of this Actor. The recorded run is returned in whatever status it is
+                in, and a new run is started only when nothing is recorded under the name, or the recorded run no longer
+                exists. Using `run_name` for a different Actor, task, input, `build`, `force_permission_level` or
+                `webhooks` raises a `ValueError`. An input that is not sent as JSON is not checked, and a warning is
+                logged. With `Configuration.auto_memoize_child_runs`, a call without `run_name` gets an implicit run
+                name derived from these same values, so an identical call returns the recorded run, and an input that is
+                not sent as JSON raises a `TypeError`. It raises a `ValueError` with child run tracking off. Named child
+                runs are experimental, so their behavior and interface may change in future versions.
+            abort_with_parent: If true, the child run is gracefully aborted when this Actor run receives the `ABORTING`
+                event, or exits with any exit code (`Actor.exit()`, `Actor.fail()`, or leaving `async with Actor`, also
+                with an exception), also after a migration, reboot or resurrection. A forced abort, a timeout, an
+                out-of-memory kill, a process that ends without `Actor.exit()` or the exit after `Actor.reboot()` or
+                `Actor.metamorph()` leaves the child running, and so does a child resurrected outside these methods,
+                e.g. with `client.resurrect()`, since its recorded status stays terminal. For a call with a `run_name`
+                that returns a recorded run, `True` and `False` replace the recorded value and `None` keeps it. Once the
+                child runs are being aborted, a call with it raises a `RuntimeError` instead of starting a new run or
+                returning a recorded active run that is not marked yet. It needs child run tracking and cannot be
+                combined with a custom `token`.
 
         Returns:
             Info about the started Actor run.
         """
         self._check_child_run_options(run_name=run_name, abort_with_parent=abort_with_parent, token=token)
 
-        if run_name is not None:
+        if run_name is not None or self.configuration.auto_memoize_child_runs:
             _warn_child_runs_experimental()
 
         if max_items is not None:
@@ -1745,29 +1761,32 @@ class _ActorType:
                 the run finishes or `wait` runs out, since the redirect waits that long for the last status message
                 of the run.
             run_name: Optional name of the child run, unique within this Actor run. Every child run is recorded in the
-                child run registry, and a later call with the same name returns the run recorded under it, also after
-                a migration, reboot or resurrection of this Actor. The recorded run is returned in whatever status it
-                is in, and a new run is started only when nothing is recorded under the name, or the recorded run no
-                longer exists. Using `run_name` for a different Actor, task, input, `build`, `force_permission_level`
-                or `webhooks` raises a `ValueError`. An input that is not sent as JSON is not checked, and a warning is
-                logged. It raises a `ValueError` with child run tracking off. Named child runs are experimental, so
-                their behavior and interface may change in future versions.
-            abort_with_parent: If true, the child run is gracefully aborted when this Actor run receives the
-                `ABORTING` event, or exits with any exit code (`Actor.exit()`, `Actor.fail()`, or leaving
-                `async with Actor`, also with an exception), also after a migration, reboot or resurrection. A forced
-                abort, a timeout, an out-of-memory kill or a process that ends without `Actor.exit()` leaves the child
-                running, and so does a child resurrected outside these methods, e.g. with `client.resurrect()`, since
-                its recorded status stays terminal. For a call with a `run_name` that returns a recorded run, `True`
-                and `False` replace the recorded value and `None` keeps it. Once the child runs are being aborted,
-                a call that would start a new run with it raises a `RuntimeError`. It needs child run tracking and
-                cannot be combined with a custom `token`.
+                child run registry, and a later call with the same name returns the run recorded under it, also after a
+                migration, reboot or resurrection of this Actor. The recorded run is returned in whatever status it is
+                in, and a new run is started only when nothing is recorded under the name, or the recorded run no longer
+                exists. Using `run_name` for a different Actor, task, input, `build`, `force_permission_level` or
+                `webhooks` raises a `ValueError`. An input that is not sent as JSON is not checked, and a warning is
+                logged. With `Configuration.auto_memoize_child_runs`, a call without `run_name` gets an implicit run
+                name derived from these same values, so an identical call returns the recorded run, and an input that is
+                not sent as JSON raises a `TypeError`. It raises a `ValueError` with child run tracking off. Named child
+                runs are experimental, so their behavior and interface may change in future versions.
+            abort_with_parent: If true, the child run is gracefully aborted when this Actor run receives the `ABORTING`
+                event, or exits with any exit code (`Actor.exit()`, `Actor.fail()`, or leaving `async with Actor`, also
+                with an exception), also after a migration, reboot or resurrection. A forced abort, a timeout, an
+                out-of-memory kill, a process that ends without `Actor.exit()` or the exit after `Actor.reboot()` or
+                `Actor.metamorph()` leaves the child running, and so does a child resurrected outside these methods,
+                e.g. with `client.resurrect()`, since its recorded status stays terminal. For a call with a `run_name`
+                that returns a recorded run, `True` and `False` replace the recorded value and `None` keeps it. Once the
+                child runs are being aborted, a call with it raises a `RuntimeError` instead of starting a new run or
+                returning a recorded active run that is not marked yet. It needs child run tracking and cannot be
+                combined with a custom `token`.
 
         Returns:
             Info about the started Actor run.
         """
         self._check_child_run_options(run_name=run_name, abort_with_parent=abort_with_parent, token=token)
 
-        if run_name is not None:
+        if run_name is not None or self.configuration.auto_memoize_child_runs:
             _warn_child_runs_experimental()
 
         if max_items is not None:
@@ -1862,6 +1881,8 @@ class _ActorType:
         except BaseException:
             self._child_run_registry.resume_starts()
             raise
+
+        self._is_metamorphing = True
 
         if custom_after_sleep:
             await asyncio.sleep(custom_after_sleep.total_seconds())
