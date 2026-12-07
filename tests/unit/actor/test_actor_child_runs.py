@@ -888,6 +888,7 @@ def test_checksum_ignores_json_content_type_and_empty_options() -> None:
         pytest.param(b'{"a": 1}', None, id='bytes'),
         pytest.param(io.BytesIO(b'{"a": 1}'), None, id='stream'),
         pytest.param({'a': 1}, 'text/plain', id='other content type'),
+        pytest.param('{"a": 1', 'application/json', id='string with invalid JSON'),
     ],
 )
 def test_checksum_leaves_out_input_not_sent_as_json(
@@ -900,6 +901,20 @@ def test_checksum_leaves_out_input_not_sent_as_json(
 
     assert checksum == checksum_request(actor_id='some-actor')
     assert 'The input of child run "scrape-eu" is not JSON' in caplog.text
+
+
+@pytest.mark.parametrize(
+    'run_input',
+    [
+        pytest.param('{"b": 2, "a": 1}', id='string'),
+        pytest.param(b'{"b": 2, "a": 1}', id='bytes'),
+    ],
+)
+def test_checksum_parses_input_sent_as_json_text(run_input: str | bytes) -> None:
+    """A string or bytes input with a JSON content type has the checksum of the JSON document it holds."""
+    checksum = checksum_request(actor_id='some-actor', run_input=run_input, content_type='application/json')
+
+    assert checksum == checksum_request(actor_id='some-actor', run_input={'a': 1, 'b': 2})
 
 
 def test_checksum_run_options_use_the_api_names_and_values() -> None:
@@ -1539,6 +1554,35 @@ async def test_unnamed_start_does_not_warn_experimental(apify_client_async_patch
             await Actor.start('some-actor')
 
 
+@pytest.mark.parametrize(
+    'method_name',
+    [
+        pytest.param('start', id='start'),
+        pytest.param('call', id='call'),
+        pytest.param('start_task', id='start task'),
+        pytest.param('call_task', id='call task'),
+    ],
+)
+async def test_implicit_run_name_warns_experimental(
+    apify_client_async_patcher: ApifyClientAsyncPatcher, monkeypatch: pytest.MonkeyPatch, method_name: str
+) -> None:
+    """With `auto_memoize_child_runs`, a run started without `run_name` warns that child runs are experimental."""
+    monkeypatch.setenv('APIFY_AUTO_MEMOIZE_CHILD_RUNS', 'true')
+    apify_client_async_patcher.patch('actor', 'start', return_value=make_run('new-run', 'READY'))
+    apify_client_async_patcher.patch('task', 'start', return_value=make_run('new-run', 'READY'))
+    apify_client_async_patcher.patch('run', 'wait_for_finish', return_value=make_run('new-run', 'SUCCEEDED'))
+
+    async with Actor:
+        method = getattr(Actor, method_name)
+        target = 'some-task' if method_name.endswith('_task') else 'some-actor'
+        kwargs = {'logger': None} if method_name in {'call', 'call_task'} else {}
+        with pytest.warns(UserWarning, match='experimental') as warnings:
+            await method(target, {'q': 1}, **kwargs)
+
+    # Only the user warnings count: a `ResourceWarning` from an object of an earlier test can be collected here.
+    assert [warning.filename for warning in warnings if issubclass(warning.category, UserWarning)] == [__file__]
+
+
 async def test_child_runs_warns_experimental() -> None:
     """Calling `Actor.child_runs()` warns that child run features are experimental, pointing at the caller."""
     async with Actor:
@@ -1768,8 +1812,8 @@ async def test_implicit_run_name_starts_new_run_for_different_call(
 ) -> None:
     """With `auto_memoize_child_runs`, a call with another request or with an explicit run name starts a new run."""
     monkeypatch.setenv('APIFY_AUTO_MEMOIZE_CHILD_RUNS', 'true')
-    runs = iter([make_run('first-run', 'READY'), make_run('second-run', 'READY')])
-    apify_client_async_patcher.patch('actor', 'start', replacement_method=lambda *_args, **_kwargs: next(runs))
+    start = Mock(side_effect=[make_run('first-run', 'READY'), make_run('second-run', 'READY')])
+    apify_client_async_patcher.patch('actor', 'start', replacement_method=start)
 
     async with Actor:
         first = await Actor.start('some-actor', {'q': 1})
@@ -1778,8 +1822,18 @@ async def test_implicit_run_name_starts_new_run_for_different_call(
     assert (first.id, second.id) == ('first-run', 'second-run')
 
 
+@pytest.mark.parametrize(
+    ('run_input', 'content_type'),
+    [
+        pytest.param('plain text', None, id='string'),
+        pytest.param({'q': 1}, 'text/plain', id='other content type'),
+    ],
+)
 async def test_implicit_run_name_rejects_input_not_sent_as_json(
-    apify_client_async_patcher: ApifyClientAsyncPatcher, monkeypatch: pytest.MonkeyPatch
+    apify_client_async_patcher: ApifyClientAsyncPatcher,
+    monkeypatch: pytest.MonkeyPatch,
+    run_input: Any,
+    content_type: str | None,
 ) -> None:
     """With `auto_memoize_child_runs`, a call without a name and with an input that is not JSON raises a `TypeError`."""
     monkeypatch.setenv('APIFY_AUTO_MEMOIZE_CHILD_RUNS', 'true')
@@ -1787,7 +1841,7 @@ async def test_implicit_run_name_rejects_input_not_sent_as_json(
 
     async with Actor:
         with pytest.raises(TypeError, match='implicit run name needs a JSON input'):
-            await Actor.start('some-actor', 'plain text')
+            await Actor.start('some-actor', run_input, content_type=content_type)
 
     assert apify_client_async_patcher.calls['actor']['start'] == []
 
@@ -1812,6 +1866,30 @@ async def test_implicit_run_name_resolves_run_recorded_by_earlier_process(
     assert run.id == 'old-run'
     assert run.status == 'SUCCEEDED'
     assert apify_client_async_patcher.calls['actor']['start'] == []
+
+
+async def test_implicit_run_name_of_task_call_waits_for_recorded_run(
+    apify_client_async_patcher: ApifyClientAsyncPatcher, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A task call recorded under an implicit run name by an earlier process is waited for by an identical call."""
+    monkeypatch.setenv('APIFY_AUTO_MEMOIZE_CHILD_RUNS', 'true')
+    checksum = checksum_request(task_id='some-task', run_input={'q': 1})
+    record = {'runId': 'old-run', 'status': 'RUNNING', 'abortWithParent': False, 'checksum': checksum}
+    apify_client_async_patcher.patch('task', 'start', return_value=make_run('new-run', 'READY'))
+    apify_client_async_patcher.patch('run', 'get', return_value=make_run('old-run', 'RUNNING'))
+    apify_client_async_patcher.patch('run', 'wait_for_finish', return_value=make_run('old-run', 'SUCCEEDED'))
+
+    async with Actor:
+        kvs = await Actor.open_key_value_store()
+        await kvs.set_value(CHILD_RUNS_KEY, stored_registry(runs={f'implicit:{checksum}': record}))
+
+    async with Actor:
+        run = await Actor.call_task('some-task', {'q': 1}, logger=None)
+
+    assert run is not None
+    assert run.id == 'old-run'
+    assert run.status == 'SUCCEEDED'
+    assert apify_client_async_patcher.calls['task']['start'] == []
 
 
 async def test_auto_memoize_without_tracking_fails_init(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -49,7 +49,7 @@ EXCESSIVE_CHILD_RUNS_THRESHOLD = 50
 
 
 def run_key(run_id: str) -> str:
-    """Return the registry key of a child run started without a run name."""
+    """Return the registry key of a child run started without an explicit or implicit run name."""
     return f'run:{run_id}'
 
 
@@ -87,7 +87,7 @@ class ChildRunRecord(BaseModel):
     """Whether the run is aborted when this Actor run is gracefully aborted."""
 
     checksum: str | None = None
-    """SHA-256 of the request a named run was started with. `None` for a run started without a run name."""
+    """SHA-256 of the request a run with an explicit or implicit run name was started with, `None` for any other run."""
 
     @model_serializer(mode='wrap')
     def _serialize(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -211,8 +211,16 @@ def _to_json_input(run_input: Any, content_type: str | None) -> Any:
     """
     if content_type and 'application/json' not in content_type.lower():
         raise TypeError(f'the content type of the input is {content_type!r}')
-    if isinstance(run_input, (str, bytes, bytearray)) or StreamedRequestBody.is_streamable(run_input):
+    if StreamedRequestBody.is_streamable(run_input):
         raise TypeError(f'the input is a {type(run_input).__name__}')
+    if isinstance(run_input, (str, bytes, bytearray)):
+        # The client sends a string or bytes input as it is, so it is JSON only under a JSON content type.
+        if not content_type:
+            raise TypeError(f'the input is a {type(run_input).__name__}')
+        try:
+            return json.loads(run_input)
+        except ValueError as exc:
+            raise TypeError(f'the input is not valid JSON ({exc})') from exc
     serialized = json.dumps(run_input, ensure_ascii=False, allow_nan=False, default=str)
     return json.loads(serialized)
 
@@ -437,7 +445,7 @@ class ChildRunRegistry:
         start_run: Callable[[], Awaitable[Run]],
         abort_with_parent: bool = False,
     ) -> tuple[Run, str]:
-        """Start a run without a run name and record it.
+        """Start a run without an explicit or implicit run name and record it.
 
         Args:
             client: Client the run is started with.
