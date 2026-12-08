@@ -715,15 +715,16 @@ class ChildRunRegistry:
                 self._capacity_changed.clear()
                 if self._count_active() < self._max_concurrent_runs:
                     return
-                # A stale status can only make the count too high, so the runs are fetched only at the limit.
-                if await self._refresh_stale_statuses():
-                    continue
+                # Checked before any fetch, since the abort waits for the calls that hold a marking lock.
                 self._check_not_closed(name)
                 if self._abort_task is not None:
                     raise RuntimeError(
                         f'{subject} was not started, since this Actor run is being aborted and the limit of '
                         f'{self._max_concurrent_runs} concurrent child runs is reached.'
                     )
+                # A stale status can only make the count too high, so the runs are fetched only at the limit.
+                if await self._refresh_stale_statuses():
+                    continue
                 if not is_waiting:
                     is_waiting = True
                     logger.info('%s is waiting, since %d child runs are active', subject, self._max_concurrent_runs)
@@ -754,7 +755,8 @@ class ChildRunRegistry:
     async def _refresh_stale_statuses(self) -> bool:
         """Fetch the recorded runs whose active status this process did not get from the API recently.
 
-        A run that finished without a call waiting for it stops counting toward the concurrency limit this way.
+        A run that finished without a call waiting for it stops counting toward the concurrency limit this way. The
+        fetches stop once `_capacity_changed` is set, e.g. by the abort, and then nothing is updated.
 
         Returns:
             Whether a run stopped counting toward the concurrency limit.
@@ -778,8 +780,25 @@ class ChildRunRegistry:
         for key in stale_keys:
             client = self._clients.get(key, default_client)
             run_clients.append(client.run(records[key].run_id))
-        fetches = [run_client.get() for run_client in run_clients]
-        fetched_runs = await asyncio.gather(*fetches, return_exceptions=True)
+
+        async def fetch_runs() -> list[Run | BaseException | None]:
+            fetches = [run_client.get() for run_client in run_clients]
+            return await asyncio.gather(*fetches, return_exceptions=True)
+
+        fetching = asyncio.create_task(fetch_runs())
+        capacity_changed = asyncio.create_task(self._capacity_changed.wait())
+        try:
+            await asyncio.wait({fetching, capacity_changed}, return_when=asyncio.FIRST_COMPLETED)
+        except BaseException:
+            fetching.cancel()
+            raise
+        finally:
+            capacity_changed.cancel()
+        if not fetching.done():
+            # A run stopped counting, the abort began or the parent is exiting, so the caller counts the runs again.
+            fetching.cancel()
+            return False
+        fetched_runs = fetching.result()
 
         freed = False
         for key, fetched_run in zip(stale_keys, fetched_runs, strict=True):

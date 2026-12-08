@@ -2882,6 +2882,43 @@ async def test_concurrency_limit_starts_a_waiting_call_when_a_run_finishes_durin
     assert run.id == 'second-run'
 
 
+async def test_concurrency_limit_does_not_hold_back_the_abort_with_a_slow_status_fetch() -> None:
+    """The abort stops a waiting call's slow status fetch, so the calls marked `abort_with_parent` raise right away."""
+    fetch_started = asyncio.Event()
+    never_answered = asyncio.Event()
+
+    async def get_stale_run() -> Run:
+        fetch_started.set()
+        await never_answered.wait()
+        return make_run('old-run', 'RUNNING')
+
+    client = Mock()
+    client.run.return_value.get = AsyncMock(side_effect=get_stale_run)
+    start_run = AsyncMock(return_value=make_run('new-run', 'READY'))
+
+    async with Actor:
+        kvs = await Actor.open_key_value_store()
+        await kvs.set_value(CHILD_RUNS_KEY, stored_registry({'old': stored_record('old-run', 'RUNNING')}))
+        registry = ChildRunRegistry(max_concurrent_runs=1, default_client=lambda: client)
+        await registry.load()
+        calls = [
+            asyncio.create_task(
+                registry.find_or_start(
+                    name_key(name), checksum=name, client=client, start_run=start_run, abort_with_parent=True
+                )
+            )
+            for name in ('first', 'second')
+        ]
+        await fetch_started.wait()
+        await asyncio.wait_for(registry.abort_runs_with_parent(client), timeout=1)
+        results = await asyncio.wait_for(asyncio.gather(*calls, return_exceptions=True), timeout=1)
+        registry.reset_abort()
+
+    assert [type(result) for result in results] == [RuntimeError, RuntimeError]
+    assert client.run.return_value.get.await_count == 1
+    start_run.assert_not_awaited()
+
+
 @pytest.mark.parametrize(
     'call_before_reboot',
     [
