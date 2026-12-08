@@ -62,6 +62,18 @@ EXCESSIVE_CHILD_RUNS_THRESHOLD = 50
 """Number of records above which the registry logs a warning about its size, once per process."""
 
 
+def resendable_run_input(run_input: Any, *, wait_for_resources: bool | timedelta) -> tuple[Any, bool | timedelta]:
+    """Return the input to send at every attempt to start a run, and the `wait_for_resources` to start it with.
+
+    A streamed input is wrapped once in a `StreamedRequestBody`, which the client rewinds before each attempt. A source
+    that cannot be rewound, such as a generator, is used up by the first attempt, so its start is not retried.
+    """
+    if wait_for_resources is False or not StreamedRequestBody.is_streamable(run_input):
+        return run_input, wait_for_resources
+    body = run_input if isinstance(run_input, StreamedRequestBody) else StreamedRequestBody(run_input)
+    return body, wait_for_resources if body.rewindable else False
+
+
 def run_key(run_id: str) -> str:
     """Return the registry key of a child run started without an explicit or implicit run name."""
     return f'run:{run_id}'

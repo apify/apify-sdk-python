@@ -29,10 +29,13 @@ from apify._child_runs import (
     checksum_run_options,
     name_key,
 )
+from apify._consts import ApifyEnvVars
 from apify._webhook import to_client_representations
 from apify.events import ApifyEventManager
 
 if TYPE_CHECKING:
+    from pytest_httpserver import HTTPServer
+
     from apify_client import ApifyClientAsync
 
     from ..conftest import ApifyClientAsyncPatcher
@@ -3115,6 +3118,34 @@ async def test_tracked_start_retries_while_the_account_lacks_resources(
     assert start_run.call_count == 3
     assert all('wait_for_resources' not in call.kwargs for call in start_run.call_args_list)
     assert child_run.resource_id == 'new-run'
+
+
+@pytest.mark.filterwarnings('ignore:Streaming a request body:UserWarning')
+@pytest.mark.parametrize(
+    ('run_input', 'expected_bodies'),
+    [
+        pytest.param(io.BytesIO(b'{"a": 1}'), [b'{"a": 1}', b'{"a": 1}'], id='seekable stream'),
+        pytest.param(iter([b'{"a": 1}']), [b'{"a": 1}'], id='generator'),
+    ],
+)
+async def test_tracked_start_sends_the_whole_streamed_input_at_every_attempt(
+    httpserver: HTTPServer, monkeypatch: pytest.MonkeyPatch, run_input: Any, expected_bodies: list[bytes]
+) -> None:
+    """A retried start sends a seekable streamed input whole again, and a used-up input only once without a retry."""
+    monkeypatch.setattr(_child_runs, 'WAIT_FOR_RESOURCES_COOLDOWN_SECS', 0.01)
+    monkeypatch.setenv(ApifyEnvVars.API_BASE_URL, httpserver.url_for('/').removesuffix('/'))
+    rejection = {'error': {'type': 'actor-memory-limit-exceeded', 'message': 'Not enough resources'}}
+    run = make_run('new-run', 'READY').model_dump(by_alias=True, mode='json')
+    httpserver.expect_ordered_request('/v2/actors/some-actor/runs', method='POST').respond_with_json(rejection, 402)
+    httpserver.expect_ordered_request('/v2/actors/some-actor/runs', method='POST').respond_with_json({'data': run}, 201)
+
+    async with Actor:
+        with contextlib.suppress(ApifyApiError):
+            await Actor.start(
+                'some-actor', run_input, content_type='application/json', wait_for_resources=timedelta(seconds=5)
+            )
+
+    assert [request.get_data() for request, _ in httpserver.log] == expected_bodies
 
 
 @pytest.mark.parametrize(
