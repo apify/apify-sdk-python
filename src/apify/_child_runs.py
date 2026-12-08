@@ -673,10 +673,9 @@ class ChildRunRegistry:
         while True:
             # A parent that is about to reboot or metamorph sends no more start requests.
             await self._starts_allowed.wait()
+            self._check_not_closed(name)
             await self._wait_for_capacity(name)
-            if self._is_closed:
-                subject = 'A child run' if name is None else f'Child run "{name}"'
-                raise RuntimeError(f'{subject} was not started, since this Actor is exiting.')
+            self._check_not_closed(name)
             # A reboot or metamorph may have begun during the wait for the concurrency limit, or after `resume_starts`
             # woke this start.
             if self._starts_allowed.is_set():
@@ -701,7 +700,8 @@ class ChildRunRegistry:
         counted, which covers every status loaded from an earlier process.
 
         Raises:
-            RuntimeError: If the start would have to wait while this Actor run is being aborted.
+            RuntimeError: If the start would have to wait while this Actor run is being aborted, or while this Actor
+                is exiting.
         """
         if self._max_concurrent_runs is None:
             return
@@ -715,6 +715,7 @@ class ChildRunRegistry:
                 # A stale status can only make the count too high, so the runs are fetched only at the limit.
                 if await self._refresh_stale_statuses():
                     continue
+                self._check_not_closed(name)
                 if self._abort_task is not None:
                     raise RuntimeError(
                         f'{subject} was not started, since this Actor run is being aborted and the limit of '
@@ -810,8 +811,10 @@ class ChildRunRegistry:
     def close(self) -> None:
         """Reject every start that is not sent yet, since the parent is exiting."""
         self._is_closed = True
-        # Wake the starts held back by a reboot or metamorph, so that they raise.
+        # Wake the starts held back by a reboot or metamorph, and the ones waiting for the concurrency limit, so that
+        # they raise.
         self._starts_allowed.set()
+        self._capacity_changed.set()
 
     async def wait_for_starts_in_flight(self, *, deadline: float | None = None) -> None:
         """Wait until every start request that is already sent has its run recorded.
@@ -832,6 +835,11 @@ class ChildRunRegistry:
                     await self._no_starts_in_flight.wait()
         except TimeoutError:
             logger.warning('Child run starts in flight did not finish in time, so their runs may not be recorded')
+
+    def _check_not_closed(self, name: str | None) -> None:
+        if self._is_closed:
+            subject = 'A child run' if name is None else f'Child run "{name}"'
+            raise RuntimeError(f'{subject} was not started, since this Actor is exiting.')
 
     def _check_not_aborting(
         self, name: str | None, *, abort_with_parent: bool, action: Literal['started', 'returned'] = 'started'

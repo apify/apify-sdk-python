@@ -2822,6 +2822,45 @@ async def test_concurrency_limit_fetches_stale_status_of_a_run(
 
 
 @pytest.mark.parametrize(
+    'call_before_reboot',
+    [
+        pytest.param(True, id='waiting-before-reboot'),
+        pytest.param(False, id='made-after-reboot'),
+    ],
+)
+async def test_concurrency_limit_rejects_waiting_call_on_exit_after_reboot(
+    apify_client_async_patcher: ApifyClientAsyncPatcher,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    call_before_reboot: bool,
+) -> None:
+    """After a reboot, which skips the abort on exit, a call that waits for the concurrency limit raises on exit."""
+    apify_client_async_patcher.patch('actor', 'start', return_value=make_run('run-1', 'RUNNING'))
+    apify_client_async_patcher.patch('run', 'get', return_value=make_run('run-1', 'RUNNING'))
+    apify_client_async_patcher.patch('run', 'reboot', return_value=None)
+
+    actor = Actor(exit_process=False, max_concurrent_child_runs=1)
+    await actor.init()
+    # Only the check in the method sees the platform, so the storages stay local.
+    monkeypatch.setattr(_ActorType, 'is_at_home', lambda _self: True)
+    actor.configuration.actor_run_id = 'some-run-id'
+    await actor.start('some-actor')
+    if call_before_reboot:
+        waiting = asyncio.create_task(actor.start('some-actor'))
+        await asyncio.sleep(0.05)
+        await actor.reboot(custom_after_sleep=timedelta(0))
+    else:
+        await actor.reboot(custom_after_sleep=timedelta(0))
+        waiting = asyncio.create_task(actor.start('some-actor'))
+        await asyncio.sleep(0.05)
+    await asyncio.wait_for(actor.exit(), timeout=5)
+
+    with pytest.raises(RuntimeError, match='was not started, since this Actor is exiting'):
+        await asyncio.wait_for(waiting, timeout=1)
+    assert len(apify_client_async_patcher.calls['actor']['start']) == 1
+
+
+@pytest.mark.parametrize(
     'value',
     [
         pytest.param(0, id='zero'),
