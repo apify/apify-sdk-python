@@ -87,9 +87,9 @@ _ensure_context = ensure_context('_active')
 
 def _warn_child_runs_experimental() -> None:
     warnings.warn(
-        'Child run features (`run_name`, `abort_with_parent`, `Actor.child_runs()` and '
-        '`Configuration.auto_memoize_child_runs`) are experimental. Their behavior and interface may change in future '
-        'versions.',
+        'Child run features (`run_name`, `abort_with_parent`, `Actor.child_runs()`, '
+        '`Configuration.auto_memoize_child_runs` and `max_concurrent_child_runs`) are experimental. Their behavior and '
+        'interface may change in future versions.',
         UserWarning,
         # This helper, the SDK method, and its `ensure_context` wrapper sit between the warning and the caller.
         stacklevel=4,
@@ -162,6 +162,7 @@ class _ActorType:
         cleanup_timeout: timedelta = timedelta(seconds=30),
         track_child_runs: bool = True,
         disable_excessive_child_run_warning: bool = False,
+        max_concurrent_child_runs: int | None = None,
     ) -> None:
         """Initialize a new instance.
 
@@ -181,6 +182,13 @@ class _ActorType:
                 in future versions.
             disable_excessive_child_run_warning: Whether to mute the warning logged once the child run registry holds
                 many records.
+            max_concurrent_child_runs: How many child runs may be active at once, or `None` for no limit. At the
+                limit, `Actor.start`, `Actor.call`, `Actor.start_task` and `Actor.call_task` wait to start a new run,
+                in the order in which they reach the limit, until another one finishes. A call that returns a recorded
+                run under its run name does not wait. The limit is enforced across Actor migrations. Once this Actor
+                run is being aborted or is exiting, a call that would have to wait raises a `RuntimeError`. It needs
+                child run tracking. The limit is experimental, so its behavior and interface may change in future
+                versions.
         """
         self._configuration = configuration
         self._configure_logging = configure_logging
@@ -200,8 +208,13 @@ class _ActorType:
         # Keep track of all used state stores to persist their values on exit
         self._use_state_stores: set[str | None] = set()
 
+        if max_concurrent_child_runs is not None:
+            _warn_child_runs_experimental()
         self._child_run_registry = ChildRunRegistry(
-            enabled=track_child_runs, warn_on_excessive_runs=not disable_excessive_child_run_warning
+            enabled=track_child_runs,
+            warn_on_excessive_runs=not disable_excessive_child_run_warning,
+            max_concurrent_runs=max_concurrent_child_runs,
+            default_client=lambda: self.apify_client,
         )
 
         self._runs_with_redirected_log: set[str | None] = set()
@@ -450,6 +463,7 @@ class _ActorType:
         cleanup_timeout: timedelta = timedelta(seconds=30),
         track_child_runs: bool = True,
         disable_excessive_child_run_warning: bool = False,
+        max_concurrent_child_runs: int | None = None,
     ) -> Self:
         """Make a new Actor instance with a non-default configuration.
 
@@ -465,6 +479,7 @@ class _ActorType:
             cleanup_timeout=cleanup_timeout,
             track_child_runs=track_child_runs,
             disable_excessive_child_run_warning=disable_excessive_child_run_warning,
+            max_concurrent_child_runs=max_concurrent_child_runs,
         )
 
     @property
@@ -1246,6 +1261,7 @@ class _ActorType:
         run, _, _ = await self._start_child_run(
             run_name=run_name,
             client=client,
+            timeout=timeout,
             start_run=partial(
                 actor_client.start,
                 run_input=run_input,
@@ -1255,7 +1271,6 @@ class _ActorType:
                 max_total_charge_usd=max_total_charge_usd,
                 restart_on_error=restart_on_error,
                 memory_mbytes=memory_mbytes,
-                run_timeout=self._resolve_run_timeout(timeout),
                 force_permission_level=force_permission_level,
                 webhooks=client_webhooks,
             ),
@@ -1454,6 +1469,7 @@ class _ActorType:
         started_run, key, is_new = await self._start_child_run(
             run_name=run_name,
             client=client,
+            timeout=timeout,
             start_run=partial(
                 actor_client.start,
                 run_input=run_input,
@@ -1463,7 +1479,6 @@ class _ActorType:
                 max_total_charge_usd=max_total_charge_usd,
                 restart_on_error=restart_on_error,
                 memory_mbytes=memory_mbytes,
-                run_timeout=self._resolve_run_timeout(timeout),
                 force_permission_level=force_permission_level,
                 webhooks=client_webhooks,
                 # A request that times out is retried, and a retried start request can start a second run.
@@ -1512,7 +1527,8 @@ class _ActorType:
         *,
         run_name: str | None,
         client: ApifyClientAsync,
-        start_run: Callable[[], Awaitable[Run]],
+        start_run: Callable[..., Awaitable[Run]],
+        timeout: timedelta | Literal['inherit'] | None,
         actor_id: str | None = None,
         task_id: str | None = None,
         run_input: Any = None,
@@ -1529,13 +1545,20 @@ class _ActorType:
             The run, its key in the child run registry (`None` with child run tracking off), and whether it was newly
             started.
         """
+        # An invalid timeout raises before any lookup, also for a call that returns a recorded run.
+        self._check_run_timeout(timeout)
+
+        def start_run_now() -> Awaitable[Run]:
+            # `inherit` gets the time left when the request goes out, after any wait for the concurrency limit.
+            return start_run(run_timeout=self._resolve_run_timeout(timeout))
+
         if not self._child_run_registry.is_enabled:
-            return await start_run(), None, True
+            return await start_run_now(), None, True
 
         is_implicit = run_name is None and self.configuration.auto_memoize_child_runs
         if run_name is None and not is_implicit:
             run, key = await self._child_run_registry.start(
-                client=client, start_run=start_run, abort_with_parent=bool(abort_with_parent)
+                client=client, start_run=start_run_now, abort_with_parent=bool(abort_with_parent)
             )
             return run, key, True
 
@@ -1553,7 +1576,7 @@ class _ActorType:
             key,
             checksum=checksum,
             client=client,
-            start_run=start_run,
+            start_run=start_run_now,
             abort_with_parent=abort_with_parent,
         )
         return run, key, is_new
@@ -1699,6 +1722,7 @@ class _ActorType:
         run, _, _ = await self._start_child_run(
             run_name=run_name,
             client=client,
+            timeout=timeout,
             start_run=partial(
                 task_client.start,
                 task_input=task_input,
@@ -1707,7 +1731,6 @@ class _ActorType:
                 max_total_charge_usd=max_total_charge_usd,
                 restart_on_error=restart_on_error,
                 memory_mbytes=memory_mbytes,
-                run_timeout=self._resolve_run_timeout(timeout),
                 webhooks=client_webhooks,
             ),
             task_id=task_id,
@@ -1808,6 +1831,7 @@ class _ActorType:
         started_run, key, is_new = await self._start_child_run(
             run_name=run_name,
             client=client,
+            timeout=timeout,
             start_run=partial(
                 task_client.start,
                 task_input=task_input,
@@ -1816,7 +1840,6 @@ class _ActorType:
                 max_total_charge_usd=max_total_charge_usd,
                 restart_on_error=restart_on_error,
                 memory_mbytes=memory_mbytes,
-                run_timeout=self._resolve_run_timeout(timeout),
                 webhooks=client_webhooks,
                 # A request that times out is retried, and a retried start request can start a second run.
                 timeout='no_timeout',
@@ -2229,10 +2252,16 @@ class _ActorType:
 
     def _resolve_run_timeout(self, timeout: timedelta | Literal['inherit'] | None) -> timedelta | None:
         """Resolve the `timeout` argument of the methods running other Actors into the run timeout for the API."""
+        self._check_run_timeout(timeout)
         if timeout == 'inherit':
             return self._get_remaining_time()
-        if timeout is None or isinstance(timeout, timedelta):
-            return timeout
+        return timeout
+
+    @staticmethod
+    def _check_run_timeout(timeout: object) -> None:
+        """Raise a `ValueError` if `timeout` is not a valid `timeout` argument of the methods running other Actors."""
+        if timeout is None or timeout == 'inherit' or isinstance(timeout, timedelta):
+            return
         raise ValueError(f'Invalid timeout {timeout!r}: expected `None`, `"inherit"`, or a `timedelta`.')
 
     def _get_remaining_time(self) -> timedelta | None:
