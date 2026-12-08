@@ -2919,6 +2919,33 @@ async def test_concurrency_limit_does_not_hold_back_the_abort_with_a_slow_status
     start_run.assert_not_awaited()
 
 
+async def test_concurrency_limit_writes_the_refreshed_statuses_together(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The statuses that one refresh finds changed are stored with a single write of the registry."""
+    runs = {'first-run': make_run('first-run', 'SUCCEEDED'), 'second-run': make_run('second-run', 'SUCCEEDED')}
+    client = Mock()
+    client.run.side_effect = lambda run_id: Mock(get=AsyncMock(return_value=runs[run_id]))
+    start_run = AsyncMock(return_value=make_run('new-run', 'READY'))
+
+    async with Actor:
+        kvs = await Actor.open_key_value_store()
+        records = {'first': stored_record('first-run', 'RUNNING'), 'second': stored_record('second-run', 'RUNNING')}
+        await kvs.set_value(CHILD_RUNS_KEY, stored_registry(records))
+        registry = ChildRunRegistry(max_concurrent_runs=2, default_client=lambda: client)
+        await registry.load()
+        set_value = AsyncMock(wraps=kvs.set_value)
+        monkeypatch.setattr(kvs, 'set_value', set_value)
+        await asyncio.wait_for(
+            registry.find_or_start(name_key('new'), checksum='new', client=client, start_run=start_run), timeout=1
+        )
+
+    statuses = [
+        [record['status'] for record in call.args[1]['runs'].values()]
+        for call in set_value.await_args_list
+        if call.args[0] == CHILD_RUNS_KEY
+    ]
+    assert statuses == [['SUCCEEDED', 'SUCCEEDED'], ['SUCCEEDED', 'SUCCEEDED', 'READY']]
+
+
 @pytest.mark.parametrize(
     'call_before_reboot',
     [

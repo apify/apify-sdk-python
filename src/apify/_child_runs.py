@@ -801,6 +801,7 @@ class ChildRunRegistry:
         fetched_runs = fetching.result()
 
         freed = False
+        changed_records: dict[str, ChildRunRecord] = {}
         for key, fetched_run in zip(stale_keys, fetched_runs, strict=True):
             self._status_observed_at[key] = loop.time()
             if fetched_run is None or isinstance(fetched_run, (UnauthorizedError, ForbiddenError)):
@@ -821,7 +822,9 @@ class ChildRunRegistry:
             if record.status == fetched_run.status:
                 continue
             freed = freed or fetched_run.status in TERMINAL_RUN_STATUSES
-            await self._store(key, record.model_copy(update={'status': fetched_run.status}))
+            changed_records[key] = record.model_copy(update={'status': fetched_run.status})
+        if changed_records:
+            await self._store_records(changed_records)
         return freed
 
     def pause_starts(self) -> None:
@@ -924,17 +927,23 @@ class ChildRunRegistry:
         return self._records
 
     async def _store(self, key: str, record: ChildRunRecord) -> None:
-        """Put `record` under `key`, and store the registry.
+        """Put `record` under `key`, and store the registry."""
+        await self._store_records({key: record})
 
-        The record is put in place before the first `await`, so a caller that reads a record and stores a changed copy
-        of it undoes no concurrent change. The registry is written once the write in progress finishes, and the changes
-        made until then are written together.
+    async def _store_records(self, changed_records: dict[str, ChildRunRecord]) -> None:
+        """Put each record of `changed_records` under its key, and store the registry.
+
+        The records are put in place before the first `await`, so a caller that reads a record and stores a changed
+        copy of it undoes no concurrent change. The registry is written once the write in progress finishes, and the
+        changes made until then are written together.
 
         A failed write is logged and does not raise, since the run it records may already be started, and a caller that
-        retries would start a duplicate. The record stays in memory, and the next change stores it again.
+        retries would start a duplicate. The records stay in memory, and the next change stores them again.
         """
-        self._get_records()[key] = record
-        self._mark_observed(key, record.status)
+        records = self._get_records()
+        for key, record in changed_records.items():
+            records[key] = record
+            self._mark_observed(key, record.status)
         self._warn_if_excessive()
         self._change_count += 1
         change = self._change_count
