@@ -74,6 +74,21 @@ def resendable_run_input(run_input: Any, *, wait_for_resources: bool | timedelta
     return body, wait_for_resources if body.rewindable else False
 
 
+def _retry_deadline(*, wait_for_resources: bool | timedelta) -> float:
+    """Return the event loop time at which a start rejected just now for lack of account resources stops retrying."""
+    if isinstance(wait_for_resources, timedelta):
+        return asyncio.get_running_loop().time() + wait_for_resources.total_seconds()
+    return math.inf
+
+
+def _retry_delay(exc: ApifyApiError, deadline: float) -> float:
+    """Return the seconds before the next attempt to start a run that `exc` rejected, or raise `exc` past `deadline`."""
+    remaining = deadline - asyncio.get_running_loop().time()
+    if remaining <= 0:
+        raise exc
+    return min(WAIT_FOR_RESOURCES_COOLDOWN_SECS, remaining)
+
+
 def run_key(run_id: str) -> str:
     """Return the registry key of a child run started without an explicit or implicit run name."""
     return f'run:{run_id}'
@@ -466,8 +481,8 @@ class ChildRunRegistry:
             abort_with_parent: Whether to abort the run when this Actor run is aborted. `True` and `False` replace
                 the value recorded under `key`, and `None` keeps it. A new run records `None` as `False`.
             wait_for_resources: Whether to retry starting a new run while the API rejects it for the memory or
-                concurrent-run limit of the account. `True` retries until the run starts, and a `timedelta` stops after
-                that time and raises the last error.
+                concurrent-run limit of the account. `True` retries until the run starts, and a `timedelta` stops that
+                long after the first rejection and raises the last error.
 
         Returns:
             The run, and whether it was newly started.
@@ -603,10 +618,7 @@ class ChildRunRegistry:
         Returns:
             The run, and its key in the registry.
         """
-        deadline = None
-        if isinstance(wait_for_resources, timedelta):
-            deadline = asyncio.get_running_loop().time() + wait_for_resources.total_seconds()
-
+        deadline: float | None = None
         while True:
             async with self._start_in_flight(name, abort_with_parent=abort_with_parent):
                 try:
@@ -617,26 +629,23 @@ class ChildRunRegistry:
                     rejection = exc
                 else:
                     return run, await record_run(run)
+            if deadline is None:
+                deadline = _retry_deadline(wait_for_resources=wait_for_resources)
             await self._wait_for_resources(name, rejection, deadline)
 
-    async def _wait_for_resources(self, name: str | None, exc: ApifyApiError, deadline: float | None) -> None:
+    async def _wait_for_resources(self, name: str | None, exc: ApifyApiError, deadline: float) -> None:
         """Wait before the next attempt to start a run that the API rejected for lack of account resources.
 
         Args:
             name: Name of the child run for the log and errors, or `None` for a run without a name.
             exc: The error of the rejected start.
-            deadline: Event loop time at which the retrying stops, or `None` to retry until the run starts.
+            deadline: Event loop time at which the retrying stops.
 
         Raises:
             ApifyApiError: `exc`, if the deadline passed.
             RuntimeError: If this Actor run is being aborted.
         """
-        delay: float = WAIT_FOR_RESOURCES_COOLDOWN_SECS
-        if deadline is not None:
-            remaining = deadline - asyncio.get_running_loop().time()
-            if remaining <= 0:
-                raise exc
-            delay = min(delay, remaining)
+        delay = _retry_delay(exc, deadline)
 
         run_label = 'a child run' if name is None else f'child run "{name}"'
         if not self._abort_started.is_set():

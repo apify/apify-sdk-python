@@ -1245,12 +1245,12 @@ class _ActorType:
                 returning a recorded active run that is not marked yet. It needs child run tracking and cannot be
                 combined with a custom `token`.
             wait_for_resources: Whether to retry the start while the account lacks the memory or a concurrent-run slot
-                for the run. The start is retried every 10 seconds. `True` retries until the run starts, and
-                a `timedelta` stops after that time and raises the last error. A run that asks for more memory than
-                the account has in total never starts, so `True` retries it forever. A streamed `run_input` that
-                cannot be rewound, such as a generator, is sent only once, so its start is not retried. It has no
-                effect on a call that returns a recorded run. Nothing is recorded while the start is retried, and
-                once this Actor run is being aborted, a start that waits for resources raises a `RuntimeError`.
+                for the run. The start is retried every 10 seconds. `True` retries until the run starts, and a
+                `timedelta` stops that long after the first rejection and raises the last error. A run that asks for
+                more memory than the account has in total never starts, so `True` retries it forever. A streamed
+                `run_input` that cannot be rewound, such as a generator, is sent only once, so its start is not retried.
+                It has no effect on a call that returns a recorded run. Nothing is recorded while the start is retried,
+                and once this Actor run is being aborted, a start that waits for resources raises a `RuntimeError`.
 
         Returns:
             Info about the started Actor run
@@ -1463,12 +1463,12 @@ class _ActorType:
                 returning a recorded active run that is not marked yet. It needs child run tracking and cannot be
                 combined with a custom `token`.
             wait_for_resources: Whether to retry the start while the account lacks the memory or a concurrent-run slot
-                for the run. The start is retried every 10 seconds. `True` retries until the run starts, and
-                a `timedelta` stops after that time and raises the last error. A run that asks for more memory than
-                the account has in total never starts, so `True` retries it forever. A streamed `run_input` that
-                cannot be rewound, such as a generator, is sent only once, so its start is not retried. It has no
-                effect on a call that returns a recorded run. Nothing is recorded while the start is retried, and
-                once this Actor run is being aborted, a start that waits for resources raises a `RuntimeError`.
+                for the run. The start is retried every 10 seconds. `True` retries until the run starts, and a
+                `timedelta` stops that long after the first rejection and raises the last error. A run that asks for
+                more memory than the account has in total never starts, so `True` retries it forever. A streamed
+                `run_input` that cannot be rewound, such as a generator, is sent only once, so its start is not retried.
+                It has no effect on a call that returns a recorded run. Nothing is recorded while the start is retried,
+                and once this Actor run is being aborted, a start that waits for resources raises a `RuntimeError`.
 
         Returns:
             Info about the started Actor run.
@@ -1732,11 +1732,11 @@ class _ActorType:
                 returning a recorded active run that is not marked yet. It needs child run tracking and cannot be
                 combined with a custom `token`.
             wait_for_resources: Whether to retry the start while the account lacks the memory or a concurrent-run slot
-                for the run. The start is retried every 10 seconds. `True` retries until the run starts, and
-                a `timedelta` stops after that time and raises the last error. A run that asks for more memory than
-                the account has in total never starts, so `True` retries it forever. It has no effect on a call that
-                returns a recorded run. Nothing is recorded while the start is retried, and once this Actor run is
-                being aborted, a start that waits for resources raises a `RuntimeError`.
+                for the run. The start is retried every 10 seconds. `True` retries until the run starts, and a
+                `timedelta` stops that long after the first rejection and raises the last error. A run that asks for
+                more memory than the account has in total never starts, so `True` retries it forever. It has no effect
+                on a call that returns a recorded run. Nothing is recorded while the start is retried, and once this
+                Actor run is being aborted, a start that waits for resources raises a `RuntimeError`.
 
         Returns:
             Info about the started Actor run.
@@ -1849,11 +1849,11 @@ class _ActorType:
                 returning a recorded active run that is not marked yet. It needs child run tracking and cannot be
                 combined with a custom `token`.
             wait_for_resources: Whether to retry the start while the account lacks the memory or a concurrent-run slot
-                for the run. The start is retried every 10 seconds. `True` retries until the run starts, and
-                a `timedelta` stops after that time and raises the last error. A run that asks for more memory than
-                the account has in total never starts, so `True` retries it forever. It has no effect on a call that
-                returns a recorded run. Nothing is recorded while the start is retried, and once this Actor run is
-                being aborted, a start that waits for resources raises a `RuntimeError`.
+                for the run. The start is retried every 10 seconds. `True` retries until the run starts, and a
+                `timedelta` stops that long after the first rejection and raises the last error. A run that asks for
+                more memory than the account has in total never starts, so `True` retries it forever. It has no effect
+                on a call that returns a recorded run. Nothing is recorded while the start is retried, and once this
+                Actor run is being aborted, a start that waits for resources raises a `RuntimeError`.
 
         Returns:
             Info about the started Actor run.

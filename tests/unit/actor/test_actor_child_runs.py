@@ -3190,6 +3190,27 @@ async def test_tracked_start_stops_waiting_for_resources_after_the_given_time(
     assert start_run.call_count >= 2
 
 
+async def test_tracked_start_counts_the_time_for_resources_from_the_first_rejection(
+    apify_client_async_patcher: ApifyClientAsyncPatcher, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The wait for the concurrency limit does not use up the time a start may retry for account resources."""
+    monkeypatch.setattr(_child_runs, 'WAIT_FOR_RESOURCES_COOLDOWN_SECS', 0.01)
+    start_run = Mock(
+        side_effect=[make_run('first-run', 'RUNNING'), make_resource_limit_error(), make_run('second-run', 'READY')]
+    )
+    apify_client_async_patcher.patch('actor', 'start', replacement_method=start_run)
+
+    async with Actor(max_concurrent_child_runs=1):
+        await Actor.start('some-actor')
+        second = asyncio.create_task(Actor.start('some-actor', wait_for_resources=timedelta(milliseconds=100)))
+        await asyncio.sleep(0.2)
+        await Actor._child_run_registry.update('run:first-run', make_run('first-run', 'SUCCEEDED'))
+        run = await asyncio.wait_for(second, timeout=1)
+
+    assert run.id == 'second-run'
+    assert start_run.call_count == 3
+
+
 async def test_wait_for_resources_does_nothing_for_a_recorded_run(
     apify_client_async_patcher: ApifyClientAsyncPatcher,
 ) -> None:
