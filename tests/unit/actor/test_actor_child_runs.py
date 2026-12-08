@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import io
 import warnings
@@ -268,6 +269,18 @@ async def test_named_start_rejects_name_recorded_for_task(
             await Actor.start('some-actor', run_name='scrape-eu')
 
     assert apify_client_async_patcher.calls['actor']['start'] == []
+
+
+async def test_named_start_rejects_invalid_timeout_for_recorded_run(
+    apify_client_async_patcher: ApifyClientAsyncPatcher,
+) -> None:
+    """An invalid `timeout` raises a `ValueError` also when the call would return a recorded run."""
+    apify_client_async_patcher.patch('run', 'get', return_value=make_run('old-run', 'RUNNING'))
+
+    async with Actor:
+        await record_child_run('scrape-eu', 'old-run')
+        with pytest.raises(ValueError, match='Invalid timeout'):
+            await Actor.start('some-actor', run_name='scrape-eu', timeout=60)  # ty: ignore[invalid-argument-type]
 
 
 async def test_concurrent_named_starts_start_one_run(apify_client_async_patcher: ApifyClientAsyncPatcher) -> None:
@@ -2428,32 +2441,163 @@ async def test_paused_starts_send_no_request_until_they_are_resumed() -> None:
     assert run.id == 'new-run'
 
 
-async def test_failed_reboot_resumes_child_run_starts(
-    apify_client_async_patcher: ApifyClientAsyncPatcher, monkeypatch: pytest.MonkeyPatch
+async def test_start_released_by_resume_waits_again_when_starts_are_paused_again() -> None:
+    """A start released by `resume_starts` sends no request when the starts are paused again before it runs."""
+    client = Mock()
+    start_run = AsyncMock(return_value=make_run('new-run', 'READY'))
+
+    async with Actor:
+        registry = ChildRunRegistry()
+        await registry.load()
+        registry.pause_starts()
+        start = asyncio.create_task(
+            registry.find_or_start(name_key('scrape-eu'), checksum='checksum', client=client, start_run=start_run)
+        )
+        await asyncio.sleep(0.05)
+        registry.resume_starts()
+        registry.pause_starts()
+        await asyncio.sleep(0.05)
+        start_run.assert_not_awaited()
+        registry.resume_starts()
+        await asyncio.wait_for(start, timeout=1)
+
+    start_run.assert_awaited_once()
+
+
+async def test_starts_stay_paused_until_every_pause_is_resumed() -> None:
+    """A failed metamorph does not release the starts while a reboot still holds them back."""
+    client = Mock()
+    start_run = AsyncMock(return_value=make_run('new-run', 'READY'))
+
+    async with Actor:
+        registry = ChildRunRegistry()
+        await registry.load()
+        registry.pause_starts()
+        registry.pause_starts()
+        start = asyncio.create_task(
+            registry.find_or_start(name_key('scrape-eu'), checksum='checksum', client=client, start_run=start_run)
+        )
+        registry.resume_starts()
+        await asyncio.sleep(0.05)
+        start_run.assert_not_awaited()
+        registry.resume_starts()
+        await asyncio.wait_for(start, timeout=1)
+
+    start_run.assert_awaited_once()
+
+
+async def test_reboot_cancelled_before_it_pauses_the_starts_keeps_another_pause(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A reboot request that fails lets the child run starts go out again."""
-    apify_client_async_patcher.patch('actor', 'start', return_value=make_run('new-run', 'READY'))
-    apify_client_async_patcher.patch(
-        'run', 'reboot', replacement_method=Mock(side_effect=RuntimeError('reboot failed'))
-    )
+    """A reboot that ends before it pauses the starts does not release the starts that a metamorph holds back."""
+    listener_started = asyncio.Event()
+
+    async def slow_listener(_data: Any) -> None:
+        listener_started.set()
+        await asyncio.sleep(10)
 
     async with Actor:
         # Only the check in the method sees the platform, so the storages stay local.
         monkeypatch.setattr(_ActorType, 'is_at_home', lambda _self: True)
         Actor.configuration.actor_run_id = 'some-run-id'
-        with pytest.raises(RuntimeError, match='reboot failed'):
-            await Actor.reboot(custom_after_sleep=timedelta(0))
+        Actor.on(Event.MIGRATING, slow_listener)
+        Actor._child_run_registry.pause_starts()
+        reboot = asyncio.create_task(Actor.reboot(custom_after_sleep=timedelta(0)))
+        await listener_started.wait()
+        reboot.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reboot
+        is_paused = not Actor._child_run_registry._starts_allowed.is_set()
+        Actor._child_run_registry.resume_starts()
+
+    assert is_paused
+
+
+async def test_start_held_back_until_the_abort_began_is_not_sent() -> None:
+    """A start with `abort_with_parent` that a reboot held back raises once released, if the abort began meanwhile."""
+    client = Mock()
+    start_run = AsyncMock(return_value=make_run('new-run', 'READY'))
+
+    async with Actor:
+        registry = ChildRunRegistry()
+        await registry.load()
+        registry.pause_starts()
+        start = asyncio.create_task(
+            registry.find_or_start(
+                name_key('scrape-eu'),
+                checksum='checksum',
+                client=client,
+                start_run=start_run,
+                abort_with_parent=True,
+            )
+        )
+        await asyncio.sleep(0.05)
+        abort = asyncio.create_task(registry.abort_runs_with_parent(client))
+        await asyncio.sleep(0)
+        registry.resume_starts()
+        with pytest.raises(RuntimeError, match='was not started, since this Actor run is being aborted'):
+            await asyncio.wait_for(start, timeout=1)
+        await asyncio.wait_for(abort, timeout=1)
+        registry.reset_abort()
+
+    start_run.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ('method', 'args'),
+    [
+        pytest.param('reboot', (), id='reboot'),
+        pytest.param('metamorph', ('target-actor',), id='metamorph'),
+    ],
+)
+async def test_failed_reboot_or_metamorph_resumes_child_run_starts(
+    apify_client_async_patcher: ApifyClientAsyncPatcher,
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+    args: tuple[str, ...],
+) -> None:
+    """A reboot or metamorph request that fails lets the child run starts go out again."""
+    apify_client_async_patcher.patch('actor', 'start', return_value=make_run('new-run', 'READY'))
+    apify_client_async_patcher.patch('run', method, replacement_method=Mock(side_effect=RuntimeError('request failed')))
+
+    async with Actor:
+        # Only the check in the method sees the platform, so the storages stay local.
+        monkeypatch.setattr(_ActorType, 'is_at_home', lambda _self: True)
+        Actor.configuration.actor_run_id = 'some-run-id'
+        with pytest.raises(RuntimeError, match='request failed'):
+            await getattr(Actor, method)(*args, custom_after_sleep=timedelta(0))
         run = await asyncio.wait_for(Actor.start('some-actor', run_name='scrape-eu'), timeout=1)
 
     assert run.id == 'new-run'
 
 
-async def test_exit_waits_for_start_in_flight_and_rejects_new_starts(
-    apify_client_async_patcher: ApifyClientAsyncPatcher,
+async def test_close_rejects_a_start_held_back_by_a_pause() -> None:
+    """A start that a reboot or metamorph holds back raises once the parent exits, and sends no request."""
+    client = Mock()
+    start_run = AsyncMock(return_value=make_run('new-run', 'READY'))
+
+    async with Actor:
+        registry = ChildRunRegistry()
+        await registry.load()
+        registry.pause_starts()
+        start = asyncio.create_task(
+            registry.find_or_start(name_key('scrape-eu'), checksum='checksum', client=client, start_run=start_run)
+        )
+        await asyncio.sleep(0.05)
+        registry.close()
+        with pytest.raises(RuntimeError, match='this Actor is exiting'):
+            await asyncio.wait_for(start, timeout=1)
+
+    start_run.assert_not_awaited()
+
+
+async def test_exit_waits_for_start_in_flight_and_then_rejects_new_starts(
+    apify_client_async_patcher: ApifyClientAsyncPatcher, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An exit waits until a child run start in flight is recorded, and a start made during the exit raises."""
+    """An exit waits until a child run start in flight is recorded, and rejects the starts made after its listeners."""
     started = asyncio.Event()
     release = asyncio.Event()
+    closed = asyncio.Event()
 
     async def start_run(*_args: Any, **_kwargs: Any) -> Run:
         started.set()
@@ -2464,15 +2608,23 @@ async def test_exit_waits_for_start_in_flight_and_rejects_new_starts(
 
     actor = Actor(exit_process=False)
     await actor.init()
+    registry = actor._child_run_registry
+    close_registry = registry.close
+
+    def close() -> None:
+        close_registry()
+        closed.set()
+
+    monkeypatch.setattr(registry, 'close', Mock(side_effect=close))
     start_task = asyncio.create_task(actor.start('some-actor'))
     await started.wait()
     exit_task = asyncio.create_task(actor.exit())
-    await asyncio.sleep(0.05)
-    assert not exit_task.done()
+    await asyncio.wait_for(closed.wait(), timeout=1)
     with pytest.raises(RuntimeError, match='this Actor is exiting'):
         await actor.start('some-actor')
+    assert not exit_task.done()
     release.set()
-    await asyncio.gather(start_task, exit_task)
+    await asyncio.wait_for(asyncio.gather(start_task, exit_task), timeout=1)
 
     async with Actor:
         keys = registry_keys()
@@ -2480,20 +2632,36 @@ async def test_exit_waits_for_start_in_flight_and_rejects_new_starts(
     assert keys == ['run:new-run']
 
 
-def make_starter(order: list[str]) -> Any:
-    """Return a replacement for a start request that starts a run named after its input and records the order."""
+async def test_exit_listener_can_start_a_child_run(apify_client_async_patcher: ApifyClientAsyncPatcher) -> None:
+    """A child run started from an `EXIT` listener is started and recorded."""
+    apify_client_async_patcher.patch('actor', 'start', return_value=make_run('exit-run', 'READY'))
 
-    def start(*_args: Any, run_input: Any = None, **_kwargs: Any) -> Run:
-        order.append(run_input['name'])
-        return make_run(f'{run_input["name"]}-run', 'READY')
+    async def start_on_exit(_data: Any) -> None:
+        await Actor.start('some-actor')
 
-    return start
+    async with Actor:
+        Actor.on(Event.EXIT, start_on_exit)
+
+    async with Actor:
+        keys = registry_keys()
+
+    assert keys == ['run:exit-run']
+
+
+def patch_start(patcher: ApifyClientAsyncPatcher) -> None:
+    """Patch the start request to start a run named after the `name` field of its input."""
+    start = Mock(side_effect=lambda *_args, run_input, **_kwargs: make_run(f'{run_input["name"]}-run', 'READY'))
+    patcher.patch('actor', 'start', replacement_method=start)
+
+
+def started_names(patcher: ApifyClientAsyncPatcher) -> list[str]:
+    """Return the `name` field of the input of each start request, in request order."""
+    return [kwargs['run_input']['name'] for _args, kwargs in patcher.calls['actor']['start']]
 
 
 async def test_concurrency_limit_waits_for_a_run_to_finish(apify_client_async_patcher: ApifyClientAsyncPatcher) -> None:
     """At the limit, a start waits until a recorded run finishes."""
-    order: list[str] = []
-    apify_client_async_patcher.patch('actor', 'start', replacement_method=make_starter(order))
+    patch_start(apify_client_async_patcher)
 
     async with Actor(max_concurrent_child_runs=1):
         await Actor.start('some-actor', {'name': 'first'})
@@ -2503,15 +2671,14 @@ async def test_concurrency_limit_waits_for_a_run_to_finish(apify_client_async_pa
         await Actor._child_run_registry.update('run:first-run', make_run('first-run', 'SUCCEEDED'))
         await asyncio.wait_for(second, timeout=1)
 
-    assert order == ['first', 'second']
+    assert started_names(apify_client_async_patcher) == ['first', 'second']
 
 
 async def test_concurrency_limit_admits_waiting_calls_in_arrival_order(
     apify_client_async_patcher: ApifyClientAsyncPatcher,
 ) -> None:
-    """Calls waiting for the limit start their runs in the order in which they were made."""
-    order: list[str] = []
-    apify_client_async_patcher.patch('actor', 'start', replacement_method=make_starter(order))
+    """Calls waiting for the limit start their runs in the order in which they reach the limit."""
+    patch_start(apify_client_async_patcher)
 
     async with Actor(max_concurrent_child_runs=1):
         await Actor.start('some-actor', {'name': 'first'})
@@ -2524,15 +2691,14 @@ async def test_concurrency_limit_admits_waiting_calls_in_arrival_order(
             await Actor._child_run_registry.update(f'run:{previous}-run', make_run(f'{previous}-run', 'SUCCEEDED'))
         await asyncio.wait_for(asyncio.gather(*waiting), timeout=1)
 
-    assert order == ['first', 'second', 'third', 'fourth']
+    assert started_names(apify_client_async_patcher) == ['first', 'second', 'third', 'fourth']
 
 
 async def test_concurrency_limit_rejects_waiting_call_once_aborting(
     apify_client_async_patcher: ApifyClientAsyncPatcher, apify_event_manager: ApifyEventManager
 ) -> None:
     """Once the parent is being aborted, a call waiting for the limit raises a `RuntimeError` and starts no run."""
-    order: list[str] = []
-    apify_client_async_patcher.patch('actor', 'start', replacement_method=make_starter(order))
+    patch_start(apify_client_async_patcher)
     apify_client_async_patcher.patch('run', 'get', return_value=make_run('first-run', 'RUNNING'))
 
     async with Actor(max_concurrent_child_runs=1):
@@ -2544,7 +2710,7 @@ async def test_concurrency_limit_rejects_waiting_call_once_aborting(
         with pytest.raises(RuntimeError, match='limit of 1 concurrent child runs'):
             await asyncio.wait_for(second, timeout=1)
 
-    assert order == ['first']
+    assert started_names(apify_client_async_patcher) == ['first']
 
 
 async def test_concurrency_limit_does_not_hold_back_a_recorded_named_run(
@@ -2573,8 +2739,7 @@ async def test_concurrency_limit_fetches_runs_recorded_by_earlier_process(
     apify_client_async_patcher: ApifyClientAsyncPatcher, fetched_status: str | None, expected_order: list[str]
 ) -> None:
     """An active status loaded from an earlier process is fetched again before it counts toward the limit."""
-    order: list[str] = []
-    apify_client_async_patcher.patch('actor', 'start', replacement_method=make_starter(order))
+    patch_start(apify_client_async_patcher)
     fetched_run = make_run('old-run', fetched_status) if fetched_status else None
     apify_client_async_patcher.patch('run', 'get', return_value=fetched_run)
 
@@ -2586,7 +2751,7 @@ async def test_concurrency_limit_fetches_runs_recorded_by_earlier_process(
     async with Actor(max_concurrent_child_runs=1):
         await asyncio.wait_for(Actor.start('some-actor', {'name': 'new'}), timeout=1)
 
-    assert order == expected_order
+    assert started_names(apify_client_async_patcher) == expected_order
     assert len(apify_client_async_patcher.calls['run']['get']) == 1
 
 
@@ -2614,23 +2779,21 @@ async def test_concurrency_limit_does_not_count_a_run_the_client_may_not_read(
     apify_client_async_patcher: ApifyClientAsyncPatcher, status_code: int
 ) -> None:
     """A recorded run whose fetch fails with 401 or 403, e.g. one started with another token, does not count."""
-    order: list[str] = []
-    apify_client_async_patcher.patch('actor', 'start', replacement_method=make_starter(order))
+    patch_start(apify_client_async_patcher)
     apify_client_async_patcher.patch('run', 'get', replacement_method=Mock(side_effect=api_error(status_code)))
     await seed_earlier_process_run()
 
     async with Actor(max_concurrent_child_runs=1):
         await asyncio.wait_for(Actor.start('some-actor', {'name': 'new'}), timeout=1)
 
-    assert order == ['new']
+    assert started_names(apify_client_async_patcher) == ['new']
 
 
 async def test_concurrency_limit_counts_a_run_whose_fetch_fails(
     apify_client_async_patcher: ApifyClientAsyncPatcher, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A recorded run whose fetch fails with another error keeps counting toward the limit, with a warning."""
-    order: list[str] = []
-    apify_client_async_patcher.patch('actor', 'start', replacement_method=make_starter(order))
+    patch_start(apify_client_async_patcher)
     apify_client_async_patcher.patch('run', 'get', replacement_method=Mock(side_effect=api_error(500)))
     await seed_earlier_process_run()
 
@@ -2643,7 +2806,7 @@ async def test_concurrency_limit_counts_a_run_whose_fetch_fails(
             await start
 
     assert is_waiting
-    assert order == []
+    assert started_names(apify_client_async_patcher) == []
     assert 'Failed to fetch child run "run:old-run" for the concurrency limit' in caplog.text
 
 
@@ -2652,8 +2815,7 @@ async def test_concurrency_limit_fetches_stale_status_of_a_run(
 ) -> None:
     """A waiting call fetches a run whose active status got stale, and starts once the run turns out finished."""
     monkeypatch.setattr(_child_runs, 'STATUS_MAX_AGE_SECS', 0.05)
-    order: list[str] = []
-    apify_client_async_patcher.patch('actor', 'start', replacement_method=make_starter(order))
+    patch_start(apify_client_async_patcher)
     apify_client_async_patcher.patch('run', 'get', return_value=make_run('first-run', 'SUCCEEDED'))
 
     async with Actor(max_concurrent_child_runs=1):
@@ -2661,9 +2823,195 @@ async def test_concurrency_limit_fetches_stale_status_of_a_run(
         await asyncio.wait_for(Actor.start('some-actor', {'name': 'second'}), timeout=1)
         [first, second] = Actor._child_run_registry._get_records().values()
 
-    assert order == ['first', 'second']
+    assert started_names(apify_client_async_patcher) == ['first', 'second']
     assert first.status == 'SUCCEEDED'
     assert second.status == 'READY'
+
+
+async def test_concurrency_limit_counts_a_missing_run_again_once_the_api_returns_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A recorded run that the API once did not return counts toward the limit again once a later fetch returns it."""
+    monkeypatch.setattr(_child_runs, 'STATUS_MAX_AGE_SECS', 0.05)
+    client = Mock()
+    client.run.return_value.get = AsyncMock(side_effect=[None, *[make_run('old-run', 'RUNNING')] * 100])
+    start_run = AsyncMock(side_effect=[make_run('first-run', 'RUNNING'), make_run('second-run', 'RUNNING')])
+
+    async with Actor:
+        kvs = await Actor.open_key_value_store()
+        await kvs.set_value(CHILD_RUNS_KEY, stored_registry({'old': stored_record('old-run', 'RUNNING')}))
+        registry = ChildRunRegistry(max_concurrent_runs=1, default_client=lambda: client)
+        await registry.load()
+        first = registry.find_or_start(name_key('first'), checksum='first', client=client, start_run=start_run)
+        await asyncio.wait_for(first, timeout=1)
+        await registry.update(name_key('first'), make_run('first-run', 'SUCCEEDED'))
+        await asyncio.sleep(0.1)
+        second = asyncio.create_task(
+            registry.find_or_start(name_key('second'), checksum='second', client=client, start_run=start_run)
+        )
+        await asyncio.sleep(0.2)
+        second.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await second
+
+    assert start_run.await_count == 1
+
+
+async def test_concurrency_limit_starts_a_waiting_call_when_a_missing_run_is_missing_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A recorded run that the API still does not return at a later fetch lets a waiting call start."""
+    monkeypatch.setattr(_child_runs, 'STATUS_MAX_AGE_SECS', 0.05)
+    client = Mock()
+    client.run.return_value.get = AsyncMock(return_value=None)
+    start_run = AsyncMock(side_effect=[make_run('first-run', 'SUCCEEDED'), make_run('second-run', 'RUNNING')])
+
+    async with Actor:
+        kvs = await Actor.open_key_value_store()
+        await kvs.set_value(CHILD_RUNS_KEY, stored_registry({'old': stored_record('old-run', 'RUNNING')}))
+        registry = ChildRunRegistry(max_concurrent_runs=1, default_client=lambda: client)
+        await registry.load()
+        first = registry.find_or_start(name_key('first'), checksum='first', client=client, start_run=start_run)
+        await asyncio.wait_for(first, timeout=1)
+        await asyncio.sleep(0.1)
+        second = registry.find_or_start(name_key('second'), checksum='second', client=client, start_run=start_run)
+        await asyncio.wait_for(second, timeout=1)
+
+    assert start_run.await_count == 2
+
+
+async def test_concurrency_limit_starts_a_waiting_call_when_a_run_finishes_during_the_refresh() -> None:
+    """A run that finishes while a waiting call fetches stale statuses lets the call start at once."""
+    fetch_started = asyncio.Event()
+    release_fetch = asyncio.Event()
+
+    async def get_stale_run() -> Run:
+        fetch_started.set()
+        await release_fetch.wait()
+        return make_run('old-run', 'RUNNING')
+
+    client = Mock()
+    client.run.return_value.get = AsyncMock(side_effect=get_stale_run)
+    start_run = AsyncMock(side_effect=[make_run('first-run', 'RUNNING'), make_run('second-run', 'READY')])
+
+    async with Actor:
+        kvs = await Actor.open_key_value_store()
+        await kvs.set_value(CHILD_RUNS_KEY, stored_registry({'old': stored_record('old-run', 'RUNNING')}))
+        registry = ChildRunRegistry(max_concurrent_runs=2, default_client=lambda: client)
+        await registry.load()
+        await registry.find_or_start(name_key('first'), checksum='first', client=client, start_run=start_run)
+        second = asyncio.create_task(
+            registry.find_or_start(name_key('second'), checksum='second', client=client, start_run=start_run)
+        )
+        await fetch_started.wait()
+        await registry.update(name_key('first'), make_run('first-run', 'SUCCEEDED'))
+        release_fetch.set()
+        run, _ = await asyncio.wait_for(second, timeout=1)
+
+    assert run.id == 'second-run'
+
+
+async def test_concurrency_limit_does_not_hold_back_the_abort_with_a_slow_status_fetch() -> None:
+    """The abort stops a waiting call's slow status fetch, so the calls marked `abort_with_parent` raise right away."""
+    fetch_started = asyncio.Event()
+    never_answered = asyncio.Event()
+
+    async def get_stale_run() -> Run:
+        fetch_started.set()
+        await never_answered.wait()
+        return make_run('old-run', 'RUNNING')
+
+    client = Mock()
+    client.run.return_value.get = AsyncMock(side_effect=get_stale_run)
+    start_run = AsyncMock(return_value=make_run('new-run', 'READY'))
+
+    async with Actor:
+        kvs = await Actor.open_key_value_store()
+        await kvs.set_value(CHILD_RUNS_KEY, stored_registry({'old': stored_record('old-run', 'RUNNING')}))
+        registry = ChildRunRegistry(max_concurrent_runs=1, default_client=lambda: client)
+        await registry.load()
+        calls = [
+            asyncio.create_task(
+                registry.find_or_start(
+                    name_key(name), checksum=name, client=client, start_run=start_run, abort_with_parent=True
+                )
+            )
+            for name in ('first', 'second')
+        ]
+        await fetch_started.wait()
+        await asyncio.wait_for(registry.abort_runs_with_parent(client), timeout=1)
+        results = await asyncio.wait_for(asyncio.gather(*calls, return_exceptions=True), timeout=1)
+        registry.reset_abort()
+
+    assert [type(result) for result in results] == [RuntimeError, RuntimeError]
+    assert client.run.return_value.get.await_count == 1
+    start_run.assert_not_awaited()
+
+
+async def test_concurrency_limit_writes_the_refreshed_statuses_together(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The statuses that one refresh finds changed are stored with a single write of the registry."""
+    runs = {'first-run': make_run('first-run', 'SUCCEEDED'), 'second-run': make_run('second-run', 'SUCCEEDED')}
+    client = Mock()
+    client.run.side_effect = lambda run_id: Mock(get=AsyncMock(return_value=runs[run_id]))
+    start_run = AsyncMock(return_value=make_run('new-run', 'READY'))
+
+    async with Actor:
+        kvs = await Actor.open_key_value_store()
+        records = {'first': stored_record('first-run', 'RUNNING'), 'second': stored_record('second-run', 'RUNNING')}
+        await kvs.set_value(CHILD_RUNS_KEY, stored_registry(records))
+        registry = ChildRunRegistry(max_concurrent_runs=2, default_client=lambda: client)
+        await registry.load()
+        set_value = AsyncMock(wraps=kvs.set_value)
+        monkeypatch.setattr(kvs, 'set_value', set_value)
+        await asyncio.wait_for(
+            registry.find_or_start(name_key('new'), checksum='new', client=client, start_run=start_run), timeout=1
+        )
+
+    statuses = [
+        [record['status'] for record in call.args[1]['runs'].values()]
+        for call in set_value.await_args_list
+        if call.args[0] == CHILD_RUNS_KEY
+    ]
+    assert statuses == [['SUCCEEDED', 'SUCCEEDED'], ['SUCCEEDED', 'SUCCEEDED', 'READY']]
+
+
+@pytest.mark.parametrize(
+    'call_before_reboot',
+    [
+        pytest.param(True, id='waiting-before-reboot'),
+        pytest.param(False, id='made-after-reboot'),
+    ],
+)
+async def test_concurrency_limit_rejects_waiting_call_on_exit_after_reboot(
+    apify_client_async_patcher: ApifyClientAsyncPatcher,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    call_before_reboot: bool,
+) -> None:
+    """After a reboot, which skips the abort on exit, a call that waits for the concurrency limit raises on exit."""
+    apify_client_async_patcher.patch('actor', 'start', return_value=make_run('run-1', 'RUNNING'))
+    apify_client_async_patcher.patch('run', 'get', return_value=make_run('run-1', 'RUNNING'))
+    apify_client_async_patcher.patch('run', 'reboot', return_value=None)
+
+    actor = Actor(exit_process=False, max_concurrent_child_runs=1)
+    await actor.init()
+    # Only the check in the method sees the platform, so the storages stay local.
+    monkeypatch.setattr(_ActorType, 'is_at_home', lambda _self: True)
+    actor.configuration.actor_run_id = 'some-run-id'
+    await actor.start('some-actor')
+    if call_before_reboot:
+        waiting = asyncio.create_task(actor.start('some-actor'))
+        await asyncio.sleep(0.05)
+        await actor.reboot(custom_after_sleep=timedelta(0))
+    else:
+        await actor.reboot(custom_after_sleep=timedelta(0))
+        waiting = asyncio.create_task(actor.start('some-actor'))
+        await asyncio.sleep(0.05)
+    await asyncio.wait_for(actor.exit(), timeout=5)
+
+    with pytest.raises(RuntimeError, match='was not started, since this Actor is exiting'):
+        await asyncio.wait_for(waiting, timeout=1)
+    assert len(apify_client_async_patcher.calls['actor']['start']) == 1
 
 
 @pytest.mark.parametrize(
@@ -2870,8 +3218,7 @@ async def test_inherited_timeout_is_resolved_when_the_start_request_goes_out(
     apify_client_async_patcher: ApifyClientAsyncPatcher, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A call that waits for the concurrency limit gives the child the time left when its start request goes out."""
-    order: list[str] = []
-    apify_client_async_patcher.patch('actor', 'start', replacement_method=make_starter(order))
+    patch_start(apify_client_async_patcher)
     remaining_time = Mock(return_value=timedelta(minutes=10))
 
     async with Actor(max_concurrent_child_runs=1):
