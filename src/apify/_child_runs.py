@@ -596,16 +596,16 @@ class ChildRunRegistry:
             deadline = asyncio.get_running_loop().time() + wait_for_resources.total_seconds()
 
         while True:
-            try:
-                async with self._start_in_flight(name, abort_with_parent=abort_with_parent):
+            async with self._start_in_flight(name, abort_with_parent=abort_with_parent):
+                try:
                     run = await start_run()
-                    key = await record_run(run)
-            except ApifyApiError as exc:
-                if wait_for_resources is False or exc.type not in _RESOURCE_LIMIT_ERROR_TYPES:
-                    raise
-                await self._wait_for_resources(name, exc, deadline)
-            else:
-                return run, key
+                except ApifyApiError as exc:
+                    if wait_for_resources is False or exc.type not in _RESOURCE_LIMIT_ERROR_TYPES:
+                        raise
+                    rejection = exc
+                else:
+                    return run, await record_run(run)
+            await self._wait_for_resources(name, rejection, deadline)
 
     async def _wait_for_resources(self, name: str | None, exc: ApifyApiError, deadline: float | None) -> None:
         """Wait before the next attempt to start a run that the API rejected for lack of account resources.
