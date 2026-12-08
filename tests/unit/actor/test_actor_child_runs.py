@@ -2857,6 +2857,29 @@ async def test_concurrency_limit_counts_a_missing_run_again_once_the_api_returns
     assert start_run.await_count == 1
 
 
+async def test_concurrency_limit_starts_a_waiting_call_when_a_missing_run_is_missing_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A recorded run that the API still does not return at a later fetch lets a waiting call start."""
+    monkeypatch.setattr(_child_runs, 'STATUS_MAX_AGE_SECS', 0.05)
+    client = Mock()
+    client.run.return_value.get = AsyncMock(return_value=None)
+    start_run = AsyncMock(side_effect=[make_run('first-run', 'SUCCEEDED'), make_run('second-run', 'RUNNING')])
+
+    async with Actor:
+        kvs = await Actor.open_key_value_store()
+        await kvs.set_value(CHILD_RUNS_KEY, stored_registry({'old': stored_record('old-run', 'RUNNING')}))
+        registry = ChildRunRegistry(max_concurrent_runs=1, default_client=lambda: client)
+        await registry.load()
+        first = registry.find_or_start(name_key('first'), checksum='first', client=client, start_run=start_run)
+        await asyncio.wait_for(first, timeout=1)
+        await asyncio.sleep(0.1)
+        second = registry.find_or_start(name_key('second'), checksum='second', client=client, start_run=start_run)
+        await asyncio.wait_for(second, timeout=1)
+
+    assert start_run.await_count == 2
+
+
 async def test_concurrency_limit_starts_a_waiting_call_when_a_run_finishes_during_the_refresh() -> None:
     """A run that finishes while a waiting call fetches stale statuses lets the call start at once."""
     fetch_started = asyncio.Event()

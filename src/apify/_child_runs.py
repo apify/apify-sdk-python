@@ -810,8 +810,9 @@ class ChildRunRegistry:
             self._status_observed_at[key] = loop.time()
             if fetched_run is None or isinstance(fetched_run, (UnauthorizedError, ForbiddenError)):
                 # The run does not count while the API does not return it, or the client may not read it, e.g. a run
-                # started with another token by an earlier process. A later refresh fetches it again.
-                freed = freed or key not in self._missing_keys
+                # started with another token by an earlier process. It counted until this fetch, since its last answer
+                # was stale. A later refresh fetches it again.
+                freed = True
                 self._missing_keys.add(key)
                 continue
             if isinstance(fetched_run, BaseException):
