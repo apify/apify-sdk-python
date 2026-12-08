@@ -2648,20 +2648,20 @@ async def test_exit_listener_can_start_a_child_run(apify_client_async_patcher: A
     assert keys == ['run:exit-run']
 
 
-def make_starter(order: list[str]) -> Any:
-    """Return a replacement for a start request that starts a run named after its input and records the order."""
+def patch_start(patcher: ApifyClientAsyncPatcher) -> None:
+    """Patch the start request to start a run named after the `name` field of its input."""
+    start = Mock(side_effect=lambda *_args, run_input, **_kwargs: make_run(f'{run_input["name"]}-run', 'READY'))
+    patcher.patch('actor', 'start', replacement_method=start)
 
-    def start(*_args: Any, run_input: Any = None, **_kwargs: Any) -> Run:
-        order.append(run_input['name'])
-        return make_run(f'{run_input["name"]}-run', 'READY')
 
-    return start
+def started_names(patcher: ApifyClientAsyncPatcher) -> list[str]:
+    """Return the `name` field of the input of each start request, in request order."""
+    return [kwargs['run_input']['name'] for _args, kwargs in patcher.calls['actor']['start']]
 
 
 async def test_concurrency_limit_waits_for_a_run_to_finish(apify_client_async_patcher: ApifyClientAsyncPatcher) -> None:
     """At the limit, a start waits until a recorded run finishes."""
-    order: list[str] = []
-    apify_client_async_patcher.patch('actor', 'start', replacement_method=make_starter(order))
+    patch_start(apify_client_async_patcher)
 
     async with Actor(max_concurrent_child_runs=1):
         await Actor.start('some-actor', {'name': 'first'})
@@ -2671,15 +2671,14 @@ async def test_concurrency_limit_waits_for_a_run_to_finish(apify_client_async_pa
         await Actor._child_run_registry.update('run:first-run', make_run('first-run', 'SUCCEEDED'))
         await asyncio.wait_for(second, timeout=1)
 
-    assert order == ['first', 'second']
+    assert started_names(apify_client_async_patcher) == ['first', 'second']
 
 
 async def test_concurrency_limit_admits_waiting_calls_in_arrival_order(
     apify_client_async_patcher: ApifyClientAsyncPatcher,
 ) -> None:
     """Calls waiting for the limit start their runs in the order in which they reach the limit."""
-    order: list[str] = []
-    apify_client_async_patcher.patch('actor', 'start', replacement_method=make_starter(order))
+    patch_start(apify_client_async_patcher)
 
     async with Actor(max_concurrent_child_runs=1):
         await Actor.start('some-actor', {'name': 'first'})
@@ -2692,15 +2691,14 @@ async def test_concurrency_limit_admits_waiting_calls_in_arrival_order(
             await Actor._child_run_registry.update(f'run:{previous}-run', make_run(f'{previous}-run', 'SUCCEEDED'))
         await asyncio.wait_for(asyncio.gather(*waiting), timeout=1)
 
-    assert order == ['first', 'second', 'third', 'fourth']
+    assert started_names(apify_client_async_patcher) == ['first', 'second', 'third', 'fourth']
 
 
 async def test_concurrency_limit_rejects_waiting_call_once_aborting(
     apify_client_async_patcher: ApifyClientAsyncPatcher, apify_event_manager: ApifyEventManager
 ) -> None:
     """Once the parent is being aborted, a call waiting for the limit raises a `RuntimeError` and starts no run."""
-    order: list[str] = []
-    apify_client_async_patcher.patch('actor', 'start', replacement_method=make_starter(order))
+    patch_start(apify_client_async_patcher)
     apify_client_async_patcher.patch('run', 'get', return_value=make_run('first-run', 'RUNNING'))
 
     async with Actor(max_concurrent_child_runs=1):
@@ -2712,7 +2710,7 @@ async def test_concurrency_limit_rejects_waiting_call_once_aborting(
         with pytest.raises(RuntimeError, match='limit of 1 concurrent child runs'):
             await asyncio.wait_for(second, timeout=1)
 
-    assert order == ['first']
+    assert started_names(apify_client_async_patcher) == ['first']
 
 
 async def test_concurrency_limit_does_not_hold_back_a_recorded_named_run(
@@ -2741,8 +2739,7 @@ async def test_concurrency_limit_fetches_runs_recorded_by_earlier_process(
     apify_client_async_patcher: ApifyClientAsyncPatcher, fetched_status: str | None, expected_order: list[str]
 ) -> None:
     """An active status loaded from an earlier process is fetched again before it counts toward the limit."""
-    order: list[str] = []
-    apify_client_async_patcher.patch('actor', 'start', replacement_method=make_starter(order))
+    patch_start(apify_client_async_patcher)
     fetched_run = make_run('old-run', fetched_status) if fetched_status else None
     apify_client_async_patcher.patch('run', 'get', return_value=fetched_run)
 
@@ -2754,7 +2751,7 @@ async def test_concurrency_limit_fetches_runs_recorded_by_earlier_process(
     async with Actor(max_concurrent_child_runs=1):
         await asyncio.wait_for(Actor.start('some-actor', {'name': 'new'}), timeout=1)
 
-    assert order == expected_order
+    assert started_names(apify_client_async_patcher) == expected_order
     assert len(apify_client_async_patcher.calls['run']['get']) == 1
 
 
@@ -2782,23 +2779,21 @@ async def test_concurrency_limit_does_not_count_a_run_the_client_may_not_read(
     apify_client_async_patcher: ApifyClientAsyncPatcher, status_code: int
 ) -> None:
     """A recorded run whose fetch fails with 401 or 403, e.g. one started with another token, does not count."""
-    order: list[str] = []
-    apify_client_async_patcher.patch('actor', 'start', replacement_method=make_starter(order))
+    patch_start(apify_client_async_patcher)
     apify_client_async_patcher.patch('run', 'get', replacement_method=Mock(side_effect=api_error(status_code)))
     await seed_earlier_process_run()
 
     async with Actor(max_concurrent_child_runs=1):
         await asyncio.wait_for(Actor.start('some-actor', {'name': 'new'}), timeout=1)
 
-    assert order == ['new']
+    assert started_names(apify_client_async_patcher) == ['new']
 
 
 async def test_concurrency_limit_counts_a_run_whose_fetch_fails(
     apify_client_async_patcher: ApifyClientAsyncPatcher, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A recorded run whose fetch fails with another error keeps counting toward the limit, with a warning."""
-    order: list[str] = []
-    apify_client_async_patcher.patch('actor', 'start', replacement_method=make_starter(order))
+    patch_start(apify_client_async_patcher)
     apify_client_async_patcher.patch('run', 'get', replacement_method=Mock(side_effect=api_error(500)))
     await seed_earlier_process_run()
 
@@ -2811,7 +2806,7 @@ async def test_concurrency_limit_counts_a_run_whose_fetch_fails(
             await start
 
     assert is_waiting
-    assert order == []
+    assert started_names(apify_client_async_patcher) == []
     assert 'Failed to fetch child run "run:old-run" for the concurrency limit' in caplog.text
 
 
@@ -2820,8 +2815,7 @@ async def test_concurrency_limit_fetches_stale_status_of_a_run(
 ) -> None:
     """A waiting call fetches a run whose active status got stale, and starts once the run turns out finished."""
     monkeypatch.setattr(_child_runs, 'STATUS_MAX_AGE_SECS', 0.05)
-    order: list[str] = []
-    apify_client_async_patcher.patch('actor', 'start', replacement_method=make_starter(order))
+    patch_start(apify_client_async_patcher)
     apify_client_async_patcher.patch('run', 'get', return_value=make_run('first-run', 'SUCCEEDED'))
 
     async with Actor(max_concurrent_child_runs=1):
@@ -2829,7 +2823,7 @@ async def test_concurrency_limit_fetches_stale_status_of_a_run(
         await asyncio.wait_for(Actor.start('some-actor', {'name': 'second'}), timeout=1)
         [first, second] = Actor._child_run_registry._get_records().values()
 
-    assert order == ['first', 'second']
+    assert started_names(apify_client_async_patcher) == ['first', 'second']
     assert first.status == 'SUCCEEDED'
     assert second.status == 'READY'
 
@@ -3022,8 +3016,7 @@ async def test_inherited_timeout_is_resolved_when_the_start_request_goes_out(
     apify_client_async_patcher: ApifyClientAsyncPatcher, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A call that waits for the concurrency limit gives the child the time left when its start request goes out."""
-    order: list[str] = []
-    apify_client_async_patcher.patch('actor', 'start', replacement_method=make_starter(order))
+    patch_start(apify_client_async_patcher)
     remaining_time = Mock(return_value=timedelta(minutes=10))
 
     async with Actor(max_concurrent_child_runs=1):
