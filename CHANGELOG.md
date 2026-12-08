@@ -20,6 +20,7 @@ All notable changes to this project will be documented in this file.
 - **scrapy:** Stop stored requests from nesting on each retry ([#1302](https://github.com/apify/apify-sdk-python/pull/1302)) ([baa2a1a](https://github.com/apify/apify-sdk-python/commit/baa2a1a0f52564982f69b96aa673c39ea7c79f73)) by [@B4nan](https://github.com/B4nan)
 - **scrapy:** Log only the unique key of a failed request in scheduler errors ([#1301](https://github.com/apify/apify-sdk-python/pull/1301)) ([e95715e](https://github.com/apify/apify-sdk-python/commit/e95715e5b8f4640aa7a2b0a2e997db9932e6b692)) by [@B4nan](https://github.com/B4nan)
 - Let the platform enforce the pay-per-event charge limit ([#1307](https://github.com/apify/apify-sdk-python/pull/1307)) ([b781787](https://github.com/apify/apify-sdk-python/commit/b781787e9d1d1328fb80553bb302a1c11f4eba6a)) by [@Pijukatel](https://github.com/Pijukatel)
+- Wait for child run starts before reboot, metamorph or exit ([#1272](https://github.com/apify/apify-sdk-python/pull/1272)) ([0fab0d3](https://github.com/apify/apify-sdk-python/commit/0fab0d3c08b89d2c48c4fc5617dde62f47ae891e)) by [@vdusek](https://github.com/vdusek), closes [#1127](https://github.com/apify/apify-sdk-python/issues/1127)
 
 <!-- git-cliff-unreleased-end -->
 
