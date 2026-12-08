@@ -774,7 +774,11 @@ class ChildRunRegistry:
 
         default_client = self._default_client()
         records = self._get_records()
-        fetches = [self._clients.get(key, default_client).run(records[key].run_id).get() for key in stale_keys]
+        run_clients: list[RunClientAsync] = []
+        for key in stale_keys:
+            client = self._clients.get(key, default_client)
+            run_clients.append(client.run(records[key].run_id))
+        fetches = [run_client.get() for run_client in run_clients]
         fetched_runs = await asyncio.gather(*fetches, return_exceptions=True)
 
         freed = False
