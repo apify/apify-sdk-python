@@ -38,6 +38,7 @@ from apify._charging import (
     charge_lock_if_charging,
 )
 from apify._child_runs import (
+    STARTS_IN_FLIGHT_TIMEOUT_SECS,
     TERMINAL_RUN_STATUSES,
     ChildRunRegistry,
     checksum_request,
@@ -344,13 +345,15 @@ class _ActorType:
         case the Actor:
 
         - Stops forwarding crawler status messages to the run status message.
-        - Rejects new child run starts, and waits up to 10 s for the ones already sent to be recorded.
         - Aborts the child runs started with `abort_with_parent`, waiting up to 10 s.
         - Emits the `EXIT` event.
         - Cancels periodic `PERSIST_STATE` events.
         - Sends a final `PERSIST_STATE` event.
         - Waits for all event listeners to finish.
-        - Stops the event manager and the charging manager.
+        - Stops the event manager.
+        - With child run tracking on, rejects new child run starts, and waits for the ones already sent to be
+          recorded, up to 10 s from the beginning of the exit.
+        - Stops the charging manager.
         - Optionally terminates the process with the selected exit code.
         """
         if self._is_exiting:
@@ -382,9 +385,7 @@ class _ActorType:
         self.event_manager.off(event=Event.CRAWLER_STATUS, listener=self._forward_crawler_status)
 
         async def finalize() -> None:
-            # A later process of this Actor run, e.g. after a resurrection, gets every started run back.
-            self._child_run_registry.close()
-            await self._child_run_registry.wait_for_starts_in_flight()
+            starts_deadline = asyncio.get_running_loop().time() + STARTS_IN_FLIGHT_TIMEOUT_SECS
 
             # After a reboot or metamorph, the run goes on in a new container, which still needs its child runs.
             if self._child_run_registry.is_enabled and not self._is_rebooting and not self._is_metamorphing:
@@ -409,6 +410,11 @@ class _ActorType:
                 await self.event_manager.__aexit__(None, None, None)
             except Exception:
                 self.log.exception('Failed to exit event manager')
+
+            # The `EXIT` and final `PERSIST_STATE` listeners can still start child runs. A later process of this Actor
+            # run, e.g. after a resurrection, gets every started run back.
+            self._child_run_registry.close()
+            await self._child_run_registry.wait_for_starts_in_flight(deadline=starts_deadline)
 
             try:
                 await self._charging_manager_implementation.__aexit__(None, None, None)
@@ -881,14 +887,16 @@ class _ActorType:
         async with charge_lock_if_charging():
             # Synthetic events are handled within dataset.push_data, only get data for `ChargeResult`.
             if charged_event_name is None:
+                chargeable = charging_manager.calculate_max_event_charge_count_within_limit(DEFAULT_DATASET_ITEM_EVENT)
                 before = charging_manager.get_charged_event_count(DEFAULT_DATASET_ITEM_EVENT)
                 await dataset.push_data(data)
                 after = charging_manager.get_charged_event_count(DEFAULT_DATASET_ITEM_EVENT)
+                pushed_count = after - before
                 return ChargeResult(
                     event_charge_limit_reached=charging_manager.is_event_charge_limit_reached(
                         DEFAULT_DATASET_ITEM_EVENT
                     ),
-                    charged_count=after - before,
+                    charged_count=pushed_count if chargeable is None else min(pushed_count, chargeable),
                     chargeable_within_limit=charging_manager.compute_chargeable(),
                 )
 
@@ -1026,8 +1034,9 @@ class _ActorType:
 
         This is relevant only for the pay-per-event pricing model.
 
-        When `count` exceeds the remaining budget, the events that fit are charged plus one more, so that the platform
-        detects the exhausted budget and terminates the run. A run already strictly over budget charges nothing.
+        When `count` exceeds the remaining budget, `charged_count` reports only the events that fit. On the platform,
+        the API receives the full `count` of a priced event and bills events only up to the run's maximum total charge,
+        then terminates the run.
 
         Args:
             event_name: Name of the event to be charged for.
@@ -1864,7 +1873,8 @@ class _ActorType:
         the default storages are preserved, and the new input is stored under the `INPUT-METAMORPH-1` key in the same
         default key-value store. The target Actor also gets the child runs this Actor run recorded. Before the
         metamorph, this method waits up to 10 seconds for the child run starts that are already sent, and it holds
-        back the ones that are not sent yet.
+        back the ones that are not sent yet. If the metamorph request fails, they go out again. Otherwise, they wait
+        until the container stops, or raise a `RuntimeError` if this Actor exits first.
 
         Args:
             target_actor_id: ID of the target Actor that the run should be transformed into
@@ -1920,7 +1930,8 @@ class _ActorType:
         The system stops the current container and starts a new one, with the same run ID and default storages. The
         recorded child runs keep running, and the new container gets them back from the child run registry. Before
         the reboot, this method waits up to 10 seconds for the child run starts that are already sent, and it holds
-        back the ones that are not sent yet.
+        back the ones that are not sent yet. If the reboot request fails, they go out again. Otherwise, they wait
+        until the container stops, or raise a `RuntimeError` if this Actor exits first.
 
         Args:
             event_listeners_timeout: How long should the Actor wait for Actor event listeners to finish before exiting.
@@ -1941,6 +1952,7 @@ class _ActorType:
             custom_after_sleep = self.configuration.metamorph_after_sleep
 
         self._is_rebooting = True
+        starts_paused = False
 
         try:
             # Call all the listeners for the PERSIST_STATE and MIGRATING events, and wait for them to finish.
@@ -1973,6 +1985,7 @@ class _ActorType:
             # The next process gets the child runs back from the registry, so every started run needs its record. No
             # new start request goes out from here on, since this process can stop before it records the run.
             self._child_run_registry.pause_starts()
+            starts_paused = True
             await self._child_run_registry.wait_for_starts_in_flight()
 
             self.log.debug('Rebooting the Actor run.')
@@ -1980,7 +1993,8 @@ class _ActorType:
         except BaseException:
             # Reset the flag so that a failed or cancelled reboot can be retried.
             self._is_rebooting = False
-            self._child_run_registry.resume_starts()
+            if starts_paused:
+                self._child_run_registry.resume_starts()
             raise
 
         if custom_after_sleep:

@@ -410,6 +410,8 @@ class ChildRunRegistry:
         self._starts_allowed = asyncio.Event()
         """Cleared while the parent reboots or metamorphs, when it could no longer record a new run."""
         self._starts_allowed.set()
+        self._pause_count = 0
+        """Number of reboots and metamorphs that hold back the starts. The starts go out only at zero."""
         self._is_closed = False
         """Whether the parent is exiting, after which no run starts."""
 
@@ -446,8 +448,9 @@ class ChildRunRegistry:
 
         Raises:
             ValueError: If the run recorded under `key` was started with a different request.
-            RuntimeError: If this Actor run is being aborted or is exiting, and `abort_with_parent` is set for a new
-                run, or for a recorded active run that is not marked yet. No run is started or returned.
+            RuntimeError: If a new run would start while this Actor is exiting, or if this Actor run is being aborted
+                or is exiting, and `abort_with_parent` is set for a new run, or for a recorded active run that is not
+                marked yet. No run is started or returned.
         """
         # Errors name the run by the `run_name` the caller passed, not by its key.
         name = run_name_from_key(key) or key
@@ -492,8 +495,7 @@ class ChildRunRegistry:
                     extra={'run_id': record.run_id},
                 )
 
-            self._check_not_aborting(name, abort_with_parent=bool(abort_with_parent))
-            async with self._start_in_flight(name):
+            async with self._start_in_flight(name, abort_with_parent=bool(abort_with_parent)):
                 run = await start_run()
                 new_record = ChildRunRecord(
                     run_id=run.id,
@@ -523,13 +525,12 @@ class ChildRunRegistry:
             The run, and its key in the registry.
 
         Raises:
-            RuntimeError: If `abort_with_parent` is set and this Actor run is being aborted or is exiting. No run is
-                started.
+            RuntimeError: If this Actor is exiting, or `abort_with_parent` is set and this Actor run is being aborted
+                or is exiting. No run is started.
         """
         # The lock lets an abort of the child runs wait until the start is recorded.
         async with self._hold(asyncio.Lock(), marks=abort_with_parent):
-            self._check_not_aborting(None, abort_with_parent=abort_with_parent)
-            async with self._start_in_flight(None):
+            async with self._start_in_flight(None, abort_with_parent=abort_with_parent):
                 run = await start_run()
                 key = run_key(run.id)
                 record = ChildRunRecord(run_id=run.id, status=run.status, abort_with_parent=abort_with_parent)
@@ -658,15 +659,16 @@ class ChildRunRegistry:
             await self.update(key, run)
 
     @contextlib.asynccontextmanager
-    async def _start_in_flight(self, name: str | None) -> AsyncGenerator[None]:
+    async def _start_in_flight(self, name: str | None, *, abort_with_parent: bool) -> AsyncGenerator[None]:
         """Count a start from the moment its request is sent until its run is recorded.
 
         The start first waits for the concurrency limit. A parent that is about to reboot or metamorph holds the start
-        back, and an exiting parent rejects it.
+        back, and an exiting parent rejects it. A start with `abort_with_parent` is checked against the abort only once
+        it is no longer held back.
 
         Raises:
-            RuntimeError: If the parent is exiting, or the start would have to wait for the concurrency limit while
-                this Actor run is being aborted.
+            RuntimeError: If the parent is exiting, `abort_with_parent` is set and this Actor run is being aborted, or
+                the start would have to wait for the concurrency limit while this Actor run is being aborted.
         """
         while True:
             # A parent that is about to reboot or metamorph sends no more start requests.
@@ -675,9 +677,11 @@ class ChildRunRegistry:
             if self._is_closed:
                 subject = 'A child run' if name is None else f'Child run "{name}"'
                 raise RuntimeError(f'{subject} was not started, since this Actor is exiting.')
-            # A reboot or metamorph may have begun during the wait for the concurrency limit.
+            # A reboot or metamorph may have begun during the wait for the concurrency limit, or after `resume_starts`
+            # woke this start.
             if self._starts_allowed.is_set():
                 break
+        self._check_not_aborting(name, abort_with_parent=abort_with_parent)
         # Nothing is awaited between the check of the limit and this count, so no other start takes the same place.
         self._starts_in_flight += 1
         self._no_starts_in_flight.clear()
@@ -791,34 +795,43 @@ class ChildRunRegistry:
         A parent that reboots or metamorphs calls this first. The process can stop before it records a run that it
         starts from here on, and its next process would not know about the run.
         """
+        self._pause_count += 1
         self._starts_allowed.clear()
 
     def resume_starts(self) -> None:
-        """Let the start requests go out again, after a reboot or a metamorph that failed."""
-        self._starts_allowed.set()
+        """End one `pause_starts`, after a reboot or a metamorph that failed.
+
+        The start requests go out again once every reboot and metamorph that paused them has failed.
+        """
+        self._pause_count -= 1
+        if self._pause_count == 0:
+            self._starts_allowed.set()
 
     def close(self) -> None:
         """Reject every start that is not sent yet, since the parent is exiting."""
         self._is_closed = True
-        # A start held back by a reboot or metamorph raises instead of waiting forever.
+        # Wake the starts held back by a reboot or metamorph, so that they raise.
         self._starts_allowed.set()
 
-    async def wait_for_starts_in_flight(self) -> None:
+    async def wait_for_starts_in_flight(self, *, deadline: float | None = None) -> None:
         """Wait until every start request that is already sent has its run recorded.
 
-        A parent that reboots, metamorphs or exits calls this first, so that its next process, or the target of the
-        metamorph, finds every started run in the registry. The wait takes at most `STARTS_IN_FLIGHT_TIMEOUT_SECS`.
+        A parent that reboots, metamorphs or exits calls this, so that its next process, or the target of the
+        metamorph, finds every started run in the registry.
+
+        Args:
+            deadline: Event loop time at which the wait stops. By default, the wait takes at most
+                `STARTS_IN_FLIGHT_TIMEOUT_SECS`.
         """
+        if deadline is None:
+            deadline = asyncio.get_running_loop().time() + STARTS_IN_FLIGHT_TIMEOUT_SECS
         try:
-            async with asyncio.timeout(STARTS_IN_FLIGHT_TIMEOUT_SECS):
+            async with asyncio.timeout_at(deadline):
                 # A start can go out right after the last one is recorded, before this waiter wakes up.
                 while self._starts_in_flight:
                     await self._no_starts_in_flight.wait()
         except TimeoutError:
-            logger.warning(
-                'Child run starts in flight did not finish in %d s, so their runs may not be recorded',
-                STARTS_IN_FLIGHT_TIMEOUT_SECS,
-            )
+            logger.warning('Child run starts in flight did not finish in time, so their runs may not be recorded')
 
     def _check_not_aborting(
         self, name: str | None, *, abort_with_parent: bool, action: Literal['started', 'returned'] = 'started'
@@ -840,6 +853,7 @@ class ChildRunRegistry:
             ValueError: If the stored registry is malformed.
         """
         self._is_closed = False
+        self._pause_count = 0
         self._starts_allowed.set()
         async with self._lock:
             try:

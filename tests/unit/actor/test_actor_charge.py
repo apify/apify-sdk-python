@@ -71,8 +71,8 @@ async def setup_mocked_charging(
             yield setup
 
 
-async def test_actor_push_data_overcharges_one_item_when_budget_cannot_cover_one() -> None:
-    """Test that push_data pushes and charges exactly one item when the budget cannot cover a single one."""
+async def test_actor_push_data_pushes_one_item_when_budget_cannot_cover_one() -> None:
+    """Test that push_data pushes and sends exactly one item, reported as uncharged, when the budget can't cover one."""
     async with setup_mocked_charging(
         Configuration(max_total_charge_usd=Decimal('1.5'), test_pay_per_event=True),
         {'some-event': Decimal('1.0'), 'another-event': Decimal('1.0')},
@@ -89,7 +89,7 @@ async def test_actor_push_data_overcharges_one_item_when_budget_cannot_cover_one
         result = await Actor.push_data([{'hello': 'world'} for _ in range(10)], charged_event_name='another-event')
 
         setup.mock_charge.assert_called_once_with('another-event', count=1, idempotency_key=None, request_id=None)
-        assert result.charged_count == 1
+        assert result.charged_count == 0
         assert result.event_charge_limit_reached is True
 
         dataset = await Actor.open_dataset()
@@ -321,9 +321,9 @@ async def test_charge_with_overdrawn_budget() -> None:
     )
 
     async with setup_mocked_charging(configuration, {}) as setup:
-        # The budget doesn't cover another event, so the charge overcharges by one.
+        # The budget doesn't cover another event, so none is reported as charged, but the charge is still sent.
         charge_result = await Actor.charge('event', count=1)
-        assert charge_result.charged_count == 1
+        assert charge_result.charged_count == 0
         assert charge_result.event_charge_limit_reached is True
         setup.mock_charge.assert_called_once_with('event', count=1, idempotency_key=None, request_id=None)
         setup.mock_charge.reset_mock()
@@ -353,6 +353,19 @@ async def test_actor_push_data_overcharges_one_item_locally() -> None:
         result = await Actor.push_data([{'id': 3}], charged_event_name='scrape')
         assert result.charged_count == 0
 
+        items = await dataset.get_data()
+        assert len(items.items) == 1
+
+
+async def test_actor_push_data_without_event_reports_overcharge_item_as_uncharged() -> None:
+    """A push without an explicit event that gets only the overcharge item through reports no charged items."""
+    # Locally, the synthetic event has no pricing info and costs $1, so the budget can't cover a single item.
+    async with Actor(Configuration(max_total_charge_usd=Decimal('0.50'), test_pay_per_event=True)):
+        result = await Actor.push_data([{'id': i} for i in range(3)])
+        assert result.charged_count == 0
+        assert result.event_charge_limit_reached is True
+
+        dataset = await Actor.open_dataset()
         items = await dataset.get_data()
         assert len(items.items) == 1
 
