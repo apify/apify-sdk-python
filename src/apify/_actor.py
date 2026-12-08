@@ -184,11 +184,11 @@ class _ActorType:
                 many records.
             max_concurrent_child_runs: How many child runs may be active at once, or `None` for no limit. At the
                 limit, `Actor.start`, `Actor.call`, `Actor.start_task` and `Actor.call_task` wait to start a new run,
-                in the order in which they were called, until another one finishes. A call that returns a recorded
+                in the order in which they reach the limit, until another one finishes. A call that returns a recorded
                 run under its run name does not wait. It counts the recorded runs of earlier processes of this Actor
                 run too, but it holds only in the process that sets it, so set it in every process. Once this Actor run
-                is being aborted, a call that would have to wait raises a `RuntimeError`. It needs child run tracking.
-                The limit is experimental, so its behavior and interface may change in future versions.
+                is being aborted or is exiting, a call that would have to wait raises a `RuntimeError`. It needs child
+                run tracking. The limit is experimental, so its behavior and interface may change in future versions.
         """
         self._configuration = configuration
         self._configure_logging = configure_logging

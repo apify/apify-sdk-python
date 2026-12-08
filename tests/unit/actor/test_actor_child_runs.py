@@ -2677,7 +2677,7 @@ async def test_concurrency_limit_waits_for_a_run_to_finish(apify_client_async_pa
 async def test_concurrency_limit_admits_waiting_calls_in_arrival_order(
     apify_client_async_patcher: ApifyClientAsyncPatcher,
 ) -> None:
-    """Calls waiting for the limit start their runs in the order in which they were made."""
+    """Calls waiting for the limit start their runs in the order in which they reach the limit."""
     order: list[str] = []
     apify_client_async_patcher.patch('actor', 'start', replacement_method=make_starter(order))
 
