@@ -1545,10 +1545,12 @@ class _ActorType:
             The run, its key in the child run registry (`None` with child run tracking off), and whether it was newly
             started.
         """
+        # An invalid timeout raises before any lookup, also for a call that returns a recorded run.
+        self._check_run_timeout(timeout)
 
-        def start_run_now(**kwargs: Any) -> Awaitable[Run]:
+        def start_run_now() -> Awaitable[Run]:
             # `inherit` gets the time left when the request goes out, after any wait for the concurrency limit.
-            return start_run(run_timeout=self._resolve_run_timeout(timeout), **kwargs)
+            return start_run(run_timeout=self._resolve_run_timeout(timeout))
 
         if not self._child_run_registry.is_enabled:
             return await start_run_now(), None, True
@@ -2250,10 +2252,16 @@ class _ActorType:
 
     def _resolve_run_timeout(self, timeout: timedelta | Literal['inherit'] | None) -> timedelta | None:
         """Resolve the `timeout` argument of the methods running other Actors into the run timeout for the API."""
+        self._check_run_timeout(timeout)
         if timeout == 'inherit':
             return self._get_remaining_time()
-        if timeout is None or isinstance(timeout, timedelta):
-            return timeout
+        return timeout
+
+    @staticmethod
+    def _check_run_timeout(timeout: object) -> None:
+        """Raise a `ValueError` if `timeout` is not a valid `timeout` argument of the methods running other Actors."""
+        if timeout is None or timeout == 'inherit' or isinstance(timeout, timedelta):
+            return
         raise ValueError(f'Invalid timeout {timeout!r}: expected `None`, `"inherit"`, or a `timedelta`.')
 
     def _get_remaining_time(self) -> timedelta | None:

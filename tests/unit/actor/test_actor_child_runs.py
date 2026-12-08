@@ -271,6 +271,18 @@ async def test_named_start_rejects_name_recorded_for_task(
     assert apify_client_async_patcher.calls['actor']['start'] == []
 
 
+async def test_named_start_rejects_invalid_timeout_for_recorded_run(
+    apify_client_async_patcher: ApifyClientAsyncPatcher,
+) -> None:
+    """An invalid `timeout` raises a `ValueError` also when the call would return a recorded run."""
+    apify_client_async_patcher.patch('run', 'get', return_value=make_run('old-run', 'RUNNING'))
+
+    async with Actor:
+        await record_child_run('scrape-eu', 'old-run')
+        with pytest.raises(ValueError, match='Invalid timeout'):
+            await Actor.start('some-actor', run_name='scrape-eu', timeout=60)  # ty: ignore[invalid-argument-type]
+
+
 async def test_concurrent_named_starts_start_one_run(apify_client_async_patcher: ApifyClientAsyncPatcher) -> None:
     """Concurrent starts under the same name start a single run and share it."""
     started = make_run('new-run', 'RUNNING')
