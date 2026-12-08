@@ -719,15 +719,19 @@ class ChildRunRegistry:
                 self._check_not_closed(name)
                 if self._abort_task is not None:
                     raise RuntimeError(
-                        f'{subject} was not started, since this Actor run is being aborted and the limit of '
-                        f'{self._max_concurrent_runs} concurrent child runs is reached.'
+                        f'{subject} was not started, since this Actor run is being aborted or is exiting, and the '
+                        f'limit of {self._max_concurrent_runs} concurrent child runs is reached.'
                     )
                 # A stale status can only make the count too high, so the runs are fetched only at the limit.
                 if await self._refresh_stale_statuses():
                     continue
                 if not is_waiting:
                     is_waiting = True
-                    logger.info('%s is waiting, since %d child runs are active', subject, self._max_concurrent_runs)
+                    logger.info(
+                        '%s is waiting, since the limit of %d concurrent child runs is reached',
+                        subject,
+                        self._max_concurrent_runs,
+                    )
                 # Wake up without a change as well, to fetch the runs whose status got stale.
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(self._capacity_changed.wait(), STATUS_MAX_AGE_SECS)
