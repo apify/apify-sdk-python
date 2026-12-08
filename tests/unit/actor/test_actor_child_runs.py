@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import io
 import warnings
@@ -2819,6 +2820,35 @@ async def test_concurrency_limit_fetches_stale_status_of_a_run(
     assert order == ['first', 'second']
     assert first.status == 'SUCCEEDED'
     assert second.status == 'READY'
+
+
+async def test_concurrency_limit_counts_a_missing_run_again_once_the_api_returns_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A recorded run that the API once did not return counts toward the limit again once a later fetch returns it."""
+    monkeypatch.setattr(_child_runs, 'STATUS_MAX_AGE_SECS', 0.05)
+    client = Mock()
+    client.run.return_value.get = AsyncMock(side_effect=[None, *[make_run('old-run', 'RUNNING')] * 100])
+    start_run = AsyncMock(side_effect=[make_run('first-run', 'RUNNING'), make_run('second-run', 'RUNNING')])
+
+    async with Actor:
+        kvs = await Actor.open_key_value_store()
+        await kvs.set_value(CHILD_RUNS_KEY, stored_registry({'old': stored_record('old-run', 'RUNNING')}))
+        registry = ChildRunRegistry(max_concurrent_runs=1, default_client=lambda: client)
+        await registry.load()
+        first = registry.find_or_start(name_key('first'), checksum='first', client=client, start_run=start_run)
+        await asyncio.wait_for(first, timeout=1)
+        await registry.update(name_key('first'), make_run('first-run', 'SUCCEEDED'))
+        await asyncio.sleep(0.1)
+        second = asyncio.create_task(
+            registry.find_or_start(name_key('second'), checksum='second', client=client, start_run=start_run)
+        )
+        await asyncio.sleep(0.2)
+        second.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await second
+
+    assert start_run.await_count == 1
 
 
 @pytest.mark.parametrize(

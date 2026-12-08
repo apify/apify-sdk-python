@@ -377,7 +377,8 @@ class ChildRunRegistry:
         self._status_observed_at: dict[str, float] = {}
         """Event loop time at which this process last got the status of the run under each key from the API."""
         self._missing_keys: set[str] = set()
-        """Keys whose recorded run the API no longer knows, so the run does not count toward the limit."""
+        """Keys whose recorded run the API did not return at the last fetch. The run does not count toward the limit
+        until that fetch is `STATUS_MAX_AGE_SECS` old."""
         self._records: dict[str, ChildRunRecord] | None = None
         """The `runs` member of the stored registry, once loaded."""
         self._loaded = asyncio.Event()
@@ -730,10 +731,16 @@ class ChildRunRegistry:
                     await asyncio.wait_for(self._capacity_changed.wait(), STATUS_MAX_AGE_SECS)
 
     def _count_active(self) -> int:
+        loop = asyncio.get_running_loop()
         active = self._starts_in_flight
         for key, record in self._get_records().items():
-            if key not in self._missing_keys and record.status not in TERMINAL_RUN_STATUSES:
-                active += 1
+            if record.status in TERMINAL_RUN_STATUSES:
+                continue
+            # A run that the API did not return counts again once that answer is stale, so that it is fetched again.
+            observed_at = self._status_observed_at.get(key, -math.inf)
+            if key in self._missing_keys and loop.time() - observed_at < STATUS_MAX_AGE_SECS:
+                continue
+            active += 1
         return active
 
     def _mark_observed(self, key: str, status: str) -> None:
@@ -784,7 +791,10 @@ class ChildRunRegistry:
                 continue
             record = records.get(key)
             # A call under the key may have replaced the run in the meantime.
-            if record is None or record.run_id != fetched_run.id or record.status == fetched_run.status:
+            if record is None or record.run_id != fetched_run.id:
+                continue
+            self._mark_observed(key, fetched_run.status)
+            if record.status == fetched_run.status:
                 continue
             freed = freed or fetched_run.status in TERMINAL_RUN_STATUSES
             await self._store(key, record.model_copy(update={'status': fetched_run.status}))
