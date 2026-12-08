@@ -159,20 +159,21 @@ async def test_actor_charge_limit(
 ) -> None:
     run = await run_actor(ppe_actor, max_total_charge_usd=Decimal('0.2'))
 
-    # The Actor charges 4 events and the budget covers 2, so the SDK charges 3 - one over the budget, which makes
-    # the platform auto-abort the run. The Actor waits for the abort (see `ppe_actor_build`), so the run usually
-    # ends as ABORTED, or as SUCCEEDED when the platform enforces the limit late.
+    # The Actor charges 4 events and the budget covers 2. The SDK sends all 4 to the platform, which bills only the
+    # 2 within the budget and auto-aborts the run. The Actor waits for the abort (see `ppe_actor_build`), so the run
+    # usually ends as ABORTED, or as SUCCEEDED when the platform enforces the limit late.
     assert run.status in ('ABORTED', 'SUCCEEDED')
 
-    # Refetch until the charged event counts propagate on the platform.
+    # Refetch until the charged event counts propagate on the platform. The billed counts can't be checked here: the
+    # test account owns the Actor, and the platform doesn't bill an Actor's owner for its own runs.
     run = await poll_until_condition(
         partial(_get_run, apify_client_async, run.id),
-        lambda r: r.charged_event_counts == {'foobar': 3},
+        lambda r: r.charged_event_counts == {'foobar': 4},
         timeout=CHARGE_PROPAGATION_TIMEOUT,
         poll_interval=1,
     )
 
-    assert run.charged_event_counts == {'foobar': 3}
+    assert run.charged_event_counts == {'foobar': 4}
 
 
 async def test_actor_push_data_charges_both_events(

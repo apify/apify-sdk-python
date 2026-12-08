@@ -861,14 +861,16 @@ class _ActorType:
         async with charge_lock_if_charging():
             # Synthetic events are handled within dataset.push_data, only get data for `ChargeResult`.
             if charged_event_name is None:
+                chargeable = charging_manager.calculate_max_event_charge_count_within_limit(DEFAULT_DATASET_ITEM_EVENT)
                 before = charging_manager.get_charged_event_count(DEFAULT_DATASET_ITEM_EVENT)
                 await dataset.push_data(data)
                 after = charging_manager.get_charged_event_count(DEFAULT_DATASET_ITEM_EVENT)
+                pushed_count = after - before
                 return ChargeResult(
                     event_charge_limit_reached=charging_manager.is_event_charge_limit_reached(
                         DEFAULT_DATASET_ITEM_EVENT
                     ),
-                    charged_count=after - before,
+                    charged_count=pushed_count if chargeable is None else min(pushed_count, chargeable),
                     chargeable_within_limit=charging_manager.compute_chargeable(),
                 )
 
@@ -1006,8 +1008,9 @@ class _ActorType:
 
         This is relevant only for the pay-per-event pricing model.
 
-        When `count` exceeds the remaining budget, the events that fit are charged plus one more, so that the platform
-        detects the exhausted budget and terminates the run. A run already strictly over budget charges nothing.
+        When `count` exceeds the remaining budget, `charged_count` reports only the events that fit. On the platform,
+        the API receives the full `count` of a priced event and bills events only up to the run's maximum total charge,
+        then terminates the run.
 
         Args:
             event_name: Name of the event to be charged for.
