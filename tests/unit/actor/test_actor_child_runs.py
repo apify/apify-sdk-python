@@ -2257,6 +2257,384 @@ async def test_named_call_with_abort_with_parent_returns_finished_recorded_run_w
     assert apify_client_async_patcher.calls['run']['abort'] == []
 
 
+@pytest.mark.parametrize(
+    ('method', 'args'),
+    [
+        pytest.param('reboot', (), id='reboot'),
+        pytest.param('metamorph', ('target-actor',), id='metamorph'),
+    ],
+)
+async def test_reboot_and_metamorph_wait_for_starts_in_flight(
+    apify_client_async_patcher: ApifyClientAsyncPatcher,
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+    args: tuple[str, ...],
+) -> None:
+    """A reboot or metamorph is requested only after a child run start in flight is recorded."""
+    events = list[str]()
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def start_run(*_args: Any, **_kwargs: Any) -> Run:
+        started.set()
+        await release.wait()
+        events.append('started')
+        return make_run('new-run', 'READY')
+
+    async def end_process(*_args: Any, **_kwargs: Any) -> None:
+        kvs = await Actor.open_key_value_store()
+        stored = await kvs.get_value(CHILD_RUNS_KEY)
+        recorded = sorted((stored or {}).get('runs', {}))
+        events.append(f'{method} with {recorded}')
+
+    apify_client_async_patcher.patch('actor', 'start', replacement_method=start_run)
+    apify_client_async_patcher.patch('run', method, replacement_method=end_process)
+
+    async with Actor:
+        # Only the check in the method sees the platform, so the storages stay local.
+        monkeypatch.setattr(_ActorType, 'is_at_home', lambda _self: True)
+        Actor.configuration.actor_run_id = 'some-run-id'
+        start_task = asyncio.create_task(Actor.start('some-actor', run_name='scrape-eu'))
+        await started.wait()
+        end_task = asyncio.create_task(getattr(Actor, method)(*args, custom_after_sleep=timedelta(0)))
+        await asyncio.sleep(0.05)
+        assert events == []
+        release.set()
+        await asyncio.gather(start_task, end_task)
+
+    assert events == ['started', f"{method} with ['name:scrape-eu']"]
+
+
+async def test_reboot_stops_waiting_for_starts_in_flight_after_the_time_limit(
+    apify_client_async_patcher: ApifyClientAsyncPatcher,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A reboot goes ahead with a warning when a child run start in flight does not finish in time."""
+    monkeypatch.setattr(_child_runs, 'STARTS_IN_FLIGHT_TIMEOUT_SECS', 0.05)
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def start_run(*_args: Any, **_kwargs: Any) -> Run:
+        started.set()
+        await release.wait()
+        return make_run('new-run', 'READY')
+
+    apify_client_async_patcher.patch('actor', 'start', replacement_method=start_run)
+    apify_client_async_patcher.patch('run', 'reboot', return_value=None)
+
+    async with Actor:
+        # Only the check in the method sees the platform, so the storages stay local.
+        monkeypatch.setattr(_ActorType, 'is_at_home', lambda _self: True)
+        Actor.configuration.actor_run_id = 'some-run-id'
+        start_task = asyncio.create_task(Actor.start('some-actor', run_name='scrape-eu'))
+        await started.wait()
+        await Actor.reboot(custom_after_sleep=timedelta(0))
+        release.set()
+        await start_task
+
+    assert len(apify_client_async_patcher.calls['run']['reboot']) == 1
+    assert 'Child run starts in flight did not finish' in caplog.text
+
+
+async def test_reboot_does_not_wait_without_starts_in_flight(
+    apify_client_async_patcher: ApifyClientAsyncPatcher, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reboot is requested right away when every started child run is recorded."""
+    apify_client_async_patcher.patch('actor', 'start', return_value=make_run('new-run', 'READY'))
+    apify_client_async_patcher.patch('run', 'reboot', return_value=None)
+
+    async with Actor:
+        # Only the check in the method sees the platform, so the storages stay local.
+        monkeypatch.setattr(_ActorType, 'is_at_home', lambda _self: True)
+        Actor.configuration.actor_run_id = 'some-run-id'
+        await Actor.start('some-actor', run_name='scrape-eu')
+        await asyncio.wait_for(Actor.reboot(custom_after_sleep=timedelta(0)), timeout=1)
+
+    assert len(apify_client_async_patcher.calls['run']['reboot']) == 1
+
+
+async def test_wait_for_starts_in_flight_covers_a_start_sent_right_after_another_is_recorded() -> None:
+    """The wait before a reboot lasts until no start is in flight, also when one start follows another at once."""
+    client = Mock()
+    release_first = asyncio.Event()
+    release_second = asyncio.Event()
+
+    async def start_first() -> Run:
+        await release_first.wait()
+        return make_run('first-run', 'READY')
+
+    async def start_second() -> Run:
+        await release_second.wait()
+        return make_run('second-run', 'READY')
+
+    async with Actor:
+        registry = ChildRunRegistry()
+        await registry.load()
+
+        async def start_both() -> None:
+            await registry.find_or_start(name_key('first'), checksum='checksum', client=client, start_run=start_first)
+            await registry.find_or_start(name_key('second'), checksum='checksum', client=client, start_run=start_second)
+
+        starts = asyncio.create_task(start_both())
+        await asyncio.sleep(0)
+        waiter = asyncio.create_task(registry.wait_for_starts_in_flight())
+        await asyncio.sleep(0)
+        release_first.set()
+        await asyncio.sleep(0.05)
+        assert not waiter.done()
+        release_second.set()
+        await asyncio.wait_for(asyncio.gather(starts, waiter), timeout=1)
+        keys = list(registry._get_records())
+
+    assert keys == [name_key('first'), name_key('second')]
+
+
+async def test_failed_start_does_not_count_as_a_start_in_flight() -> None:
+    """A start request that fails does not make a later reboot wait."""
+    client = Mock()
+
+    async with Actor:
+        registry = ChildRunRegistry()
+        await registry.load()
+        with pytest.raises(RuntimeError, match='start failed'):
+            await registry.find_or_start(
+                name_key('scrape-eu'),
+                checksum='checksum',
+                client=client,
+                start_run=AsyncMock(side_effect=RuntimeError('start failed')),
+            )
+        await asyncio.wait_for(registry.wait_for_starts_in_flight(), timeout=1)
+
+
+async def test_paused_starts_send_no_request_until_they_are_resumed() -> None:
+    """A start made after the parent began to reboot or metamorph sends its request only when starts are resumed."""
+    client = Mock()
+    start_run = AsyncMock(return_value=make_run('new-run', 'READY'))
+
+    async with Actor:
+        registry = ChildRunRegistry()
+        await registry.load()
+        registry.pause_starts()
+        start = asyncio.create_task(
+            registry.find_or_start(name_key('scrape-eu'), checksum='checksum', client=client, start_run=start_run)
+        )
+        await asyncio.sleep(0.05)
+        start_run.assert_not_awaited()
+        await asyncio.wait_for(registry.wait_for_starts_in_flight(), timeout=1)
+        registry.resume_starts()
+        run, _ = await asyncio.wait_for(start, timeout=1)
+
+    assert run.id == 'new-run'
+
+
+async def test_start_released_by_resume_waits_again_when_starts_are_paused_again() -> None:
+    """A start released by `resume_starts` sends no request when the starts are paused again before it runs."""
+    client = Mock()
+    start_run = AsyncMock(return_value=make_run('new-run', 'READY'))
+
+    async with Actor:
+        registry = ChildRunRegistry()
+        await registry.load()
+        registry.pause_starts()
+        start = asyncio.create_task(
+            registry.find_or_start(name_key('scrape-eu'), checksum='checksum', client=client, start_run=start_run)
+        )
+        await asyncio.sleep(0.05)
+        registry.resume_starts()
+        registry.pause_starts()
+        await asyncio.sleep(0.05)
+        start_run.assert_not_awaited()
+        registry.resume_starts()
+        await asyncio.wait_for(start, timeout=1)
+
+    start_run.assert_awaited_once()
+
+
+async def test_starts_stay_paused_until_every_pause_is_resumed() -> None:
+    """A failed metamorph does not release the starts while a reboot still holds them back."""
+    client = Mock()
+    start_run = AsyncMock(return_value=make_run('new-run', 'READY'))
+
+    async with Actor:
+        registry = ChildRunRegistry()
+        await registry.load()
+        registry.pause_starts()
+        registry.pause_starts()
+        start = asyncio.create_task(
+            registry.find_or_start(name_key('scrape-eu'), checksum='checksum', client=client, start_run=start_run)
+        )
+        registry.resume_starts()
+        await asyncio.sleep(0.05)
+        start_run.assert_not_awaited()
+        registry.resume_starts()
+        await asyncio.wait_for(start, timeout=1)
+
+    start_run.assert_awaited_once()
+
+
+async def test_reboot_cancelled_before_it_pauses_the_starts_keeps_another_pause(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reboot that ends before it pauses the starts does not release the starts that a metamorph holds back."""
+    listener_started = asyncio.Event()
+
+    async def slow_listener(_data: Any) -> None:
+        listener_started.set()
+        await asyncio.sleep(10)
+
+    async with Actor:
+        # Only the check in the method sees the platform, so the storages stay local.
+        monkeypatch.setattr(_ActorType, 'is_at_home', lambda _self: True)
+        Actor.configuration.actor_run_id = 'some-run-id'
+        Actor.on(Event.MIGRATING, slow_listener)
+        Actor._child_run_registry.pause_starts()
+        reboot = asyncio.create_task(Actor.reboot(custom_after_sleep=timedelta(0)))
+        await listener_started.wait()
+        reboot.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reboot
+        is_paused = not Actor._child_run_registry._starts_allowed.is_set()
+        Actor._child_run_registry.resume_starts()
+
+    assert is_paused
+
+
+async def test_start_held_back_until_the_abort_began_is_not_sent() -> None:
+    """A start with `abort_with_parent` that a reboot held back raises once released, if the abort began meanwhile."""
+    client = Mock()
+    start_run = AsyncMock(return_value=make_run('new-run', 'READY'))
+
+    async with Actor:
+        registry = ChildRunRegistry()
+        await registry.load()
+        registry.pause_starts()
+        start = asyncio.create_task(
+            registry.find_or_start(
+                name_key('scrape-eu'),
+                checksum='checksum',
+                client=client,
+                start_run=start_run,
+                abort_with_parent=True,
+            )
+        )
+        await asyncio.sleep(0.05)
+        abort = asyncio.create_task(registry.abort_runs_with_parent(client))
+        await asyncio.sleep(0)
+        registry.resume_starts()
+        with pytest.raises(RuntimeError, match='was not started, since this Actor run is being aborted'):
+            await asyncio.wait_for(start, timeout=1)
+        await asyncio.wait_for(abort, timeout=1)
+        registry.reset_abort()
+
+    start_run.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ('method', 'args'),
+    [
+        pytest.param('reboot', (), id='reboot'),
+        pytest.param('metamorph', ('target-actor',), id='metamorph'),
+    ],
+)
+async def test_failed_reboot_or_metamorph_resumes_child_run_starts(
+    apify_client_async_patcher: ApifyClientAsyncPatcher,
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+    args: tuple[str, ...],
+) -> None:
+    """A reboot or metamorph request that fails lets the child run starts go out again."""
+    apify_client_async_patcher.patch('actor', 'start', return_value=make_run('new-run', 'READY'))
+    apify_client_async_patcher.patch('run', method, replacement_method=Mock(side_effect=RuntimeError('request failed')))
+
+    async with Actor:
+        # Only the check in the method sees the platform, so the storages stay local.
+        monkeypatch.setattr(_ActorType, 'is_at_home', lambda _self: True)
+        Actor.configuration.actor_run_id = 'some-run-id'
+        with pytest.raises(RuntimeError, match='request failed'):
+            await getattr(Actor, method)(*args, custom_after_sleep=timedelta(0))
+        run = await asyncio.wait_for(Actor.start('some-actor', run_name='scrape-eu'), timeout=1)
+
+    assert run.id == 'new-run'
+
+
+async def test_close_rejects_a_start_held_back_by_a_pause() -> None:
+    """A start that a reboot or metamorph holds back raises once the parent exits, and sends no request."""
+    client = Mock()
+    start_run = AsyncMock(return_value=make_run('new-run', 'READY'))
+
+    async with Actor:
+        registry = ChildRunRegistry()
+        await registry.load()
+        registry.pause_starts()
+        start = asyncio.create_task(
+            registry.find_or_start(name_key('scrape-eu'), checksum='checksum', client=client, start_run=start_run)
+        )
+        await asyncio.sleep(0.05)
+        registry.close()
+        with pytest.raises(RuntimeError, match='this Actor is exiting'):
+            await asyncio.wait_for(start, timeout=1)
+
+    start_run.assert_not_awaited()
+
+
+async def test_exit_waits_for_start_in_flight_and_then_rejects_new_starts(
+    apify_client_async_patcher: ApifyClientAsyncPatcher, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An exit waits until a child run start in flight is recorded, and rejects the starts made after its listeners."""
+    started = asyncio.Event()
+    release = asyncio.Event()
+    closed = asyncio.Event()
+
+    async def start_run(*_args: Any, **_kwargs: Any) -> Run:
+        started.set()
+        await release.wait()
+        return make_run('new-run', 'READY')
+
+    apify_client_async_patcher.patch('actor', 'start', replacement_method=start_run)
+
+    actor = Actor(exit_process=False)
+    await actor.init()
+    registry = actor._child_run_registry
+    close_registry = registry.close
+
+    def close() -> None:
+        close_registry()
+        closed.set()
+
+    monkeypatch.setattr(registry, 'close', Mock(side_effect=close))
+    start_task = asyncio.create_task(actor.start('some-actor'))
+    await started.wait()
+    exit_task = asyncio.create_task(actor.exit())
+    await asyncio.wait_for(closed.wait(), timeout=1)
+    with pytest.raises(RuntimeError, match='this Actor is exiting'):
+        await actor.start('some-actor')
+    assert not exit_task.done()
+    release.set()
+    await asyncio.wait_for(asyncio.gather(start_task, exit_task), timeout=1)
+
+    async with Actor:
+        keys = registry_keys()
+
+    assert keys == ['run:new-run']
+
+
+async def test_exit_listener_can_start_a_child_run(apify_client_async_patcher: ApifyClientAsyncPatcher) -> None:
+    """A child run started from an `EXIT` listener is started and recorded."""
+    apify_client_async_patcher.patch('actor', 'start', return_value=make_run('exit-run', 'READY'))
+
+    async def start_on_exit(_data: Any) -> None:
+        await Actor.start('some-actor')
+
+    async with Actor:
+        Actor.on(Event.EXIT, start_on_exit)
+
+    async with Actor:
+        keys = registry_keys()
+
+    assert keys == ['run:exit-run']
+
+
 async def test_failed_registry_store_does_not_fail_the_start(
     apify_client_async_patcher: ApifyClientAsyncPatcher,
     monkeypatch: pytest.MonkeyPatch,
