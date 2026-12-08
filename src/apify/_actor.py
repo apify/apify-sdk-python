@@ -46,6 +46,7 @@ from apify._child_runs import (
     implicit_key,
     name_key,
     resendable_run_input,
+    start_untracked_run,
 )
 from apify._configuration import Configuration
 from apify._consts import (
@@ -1571,12 +1572,13 @@ class _ActorType:
         self._check_run_timeout(timeout)
 
         def start_run_now() -> Awaitable[Run]:
-            # `inherit` gets the time left when the request goes out, after any wait for the concurrency limit.
+            # `inherit` gets the time left when the request goes out, after any wait for the concurrency limit or for
+            # account resources.
             return start_run(run_timeout=self._resolve_run_timeout(timeout))
 
         if not self._child_run_registry.is_enabled:
-            run_timeout = self._resolve_run_timeout(timeout)
-            return await start_run(run_timeout=run_timeout, wait_for_resources=wait_for_resources), None, True
+            run = await start_untracked_run(start_run_now, wait_for_resources=wait_for_resources)
+            return run, None, True
 
         is_implicit = run_name is None and self.configuration.auto_memoize_child_runs
         if run_name is None and not is_implicit:

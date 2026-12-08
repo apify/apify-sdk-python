@@ -3052,29 +3052,23 @@ def make_resource_limit_error(error_type: str = 'actor-memory-limit-exceeded') -
         pytest.param('start_task', 'task', id='start task'),
     ],
 )
-@pytest.mark.parametrize(
-    'wait_for_resources',
-    [
-        pytest.param(False, id='false'),
-        pytest.param(True, id='true'),
-        pytest.param(timedelta(minutes=5), id='timedelta'),
-    ],
-)
-async def test_tracking_off_forwards_wait_for_resources_to_the_client(
-    apify_client_async_patcher: ApifyClientAsyncPatcher,
-    *,
-    method: str,
-    resource: str,
-    wait_for_resources: bool | timedelta,
+async def test_untracked_start_retries_with_the_time_left_at_each_attempt(
+    apify_client_async_patcher: ApifyClientAsyncPatcher, monkeypatch: pytest.MonkeyPatch, *, method: str, resource: str
 ) -> None:
-    """With child run tracking off, `wait_for_resources` goes to the client, which retries the start itself."""
-    apify_client_async_patcher.patch(resource, 'start', return_value=make_run('new-run', 'READY'))
+    """With tracking off, a start with `wait_for_resources` is retried, and `inherit` is resolved at each attempt."""
+    monkeypatch.setattr(_child_runs, 'WAIT_FOR_RESOURCES_COOLDOWN_SECS', 0.01)
+    start_run = Mock(side_effect=[make_resource_limit_error(), make_run('new-run', 'READY')])
+    apify_client_async_patcher.patch(resource, 'start', replacement_method=start_run)
+    remaining_time = Mock(side_effect=[timedelta(minutes=10), timedelta(minutes=4)])
 
     async with Actor(track_child_runs=False):
-        await getattr(Actor, method)('some-id', wait_for_resources=wait_for_resources)
+        monkeypatch.setattr(Actor, '_get_remaining_time', remaining_time)
+        run = await getattr(Actor, method)('some-id', timeout='inherit', wait_for_resources=True)
 
-    [(_, kwargs)] = apify_client_async_patcher.calls[resource]['start']
-    assert kwargs['wait_for_resources'] == wait_for_resources
+    assert run.id == 'new-run'
+    run_timeouts = [call.kwargs['run_timeout'] for call in start_run.call_args_list]
+    assert run_timeouts == [timedelta(minutes=10), timedelta(minutes=4)]
+    assert all('wait_for_resources' not in call.kwargs for call in start_run.call_args_list)
 
 
 @pytest.mark.parametrize(

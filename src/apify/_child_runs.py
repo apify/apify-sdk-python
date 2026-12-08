@@ -74,6 +74,30 @@ def resendable_run_input(run_input: Any, *, wait_for_resources: bool | timedelta
     return body, wait_for_resources if body.rewindable else False
 
 
+async def start_untracked_run(start_run: Callable[[], Awaitable[Run]], *, wait_for_resources: bool | timedelta) -> Run:
+    """Start a run that is not recorded, retrying the start while the account lacks the resources for the run.
+
+    The start is retried as in `ChildRunRegistry.find_or_start`, and `start_run` is called again for each attempt.
+    """
+    deadline: float | None = None
+    while True:
+        try:
+            return await start_run()
+        except ApifyApiError as exc:
+            if not _is_resource_rejection(exc, wait_for_resources=wait_for_resources):
+                raise
+            if deadline is None:
+                deadline = _retry_deadline(wait_for_resources=wait_for_resources)
+            delay = _retry_delay(exc, deadline)
+            logger.info('Not enough resources to start a child run, retrying in %.3g s: %s', delay, exc.message)
+        await asyncio.sleep(delay)
+
+
+def _is_resource_rejection(exc: ApifyApiError, *, wait_for_resources: bool | timedelta) -> bool:
+    """Return whether `exc` rejected a start for lack of account resources, and the start is to be retried."""
+    return wait_for_resources is not False and exc.type in _RESOURCE_LIMIT_ERROR_TYPES
+
+
 def _retry_deadline(*, wait_for_resources: bool | timedelta) -> float:
     """Return the event loop time at which a start rejected just now for lack of account resources stops retrying."""
     if isinstance(wait_for_resources, timedelta):
@@ -624,7 +648,7 @@ class ChildRunRegistry:
                 try:
                     run = await start_run()
                 except ApifyApiError as exc:
-                    if wait_for_resources is False or exc.type not in _RESOURCE_LIMIT_ERROR_TYPES:
+                    if not _is_resource_rejection(exc, wait_for_resources=wait_for_resources):
                         raise
                     rejection = exc
                 else:
