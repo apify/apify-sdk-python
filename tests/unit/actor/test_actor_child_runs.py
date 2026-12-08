@@ -2851,6 +2851,37 @@ async def test_concurrency_limit_counts_a_missing_run_again_once_the_api_returns
     assert start_run.await_count == 1
 
 
+async def test_concurrency_limit_starts_a_waiting_call_when_a_run_finishes_during_the_refresh() -> None:
+    """A run that finishes while a waiting call fetches stale statuses lets the call start at once."""
+    fetch_started = asyncio.Event()
+    release_fetch = asyncio.Event()
+
+    async def get_stale_run() -> Run:
+        fetch_started.set()
+        await release_fetch.wait()
+        return make_run('old-run', 'RUNNING')
+
+    client = Mock()
+    client.run.return_value.get = AsyncMock(side_effect=get_stale_run)
+    start_run = AsyncMock(side_effect=[make_run('first-run', 'RUNNING'), make_run('second-run', 'READY')])
+
+    async with Actor:
+        kvs = await Actor.open_key_value_store()
+        await kvs.set_value(CHILD_RUNS_KEY, stored_registry({'old': stored_record('old-run', 'RUNNING')}))
+        registry = ChildRunRegistry(max_concurrent_runs=2, default_client=lambda: client)
+        await registry.load()
+        await registry.find_or_start(name_key('first'), checksum='first', client=client, start_run=start_run)
+        second = asyncio.create_task(
+            registry.find_or_start(name_key('second'), checksum='second', client=client, start_run=start_run)
+        )
+        await fetch_started.wait()
+        await registry.update(name_key('first'), make_run('first-run', 'SUCCEEDED'))
+        release_fetch.set()
+        run, _ = await asyncio.wait_for(second, timeout=1)
+
+    assert run.id == 'second-run'
+
+
 @pytest.mark.parametrize(
     'call_before_reboot',
     [

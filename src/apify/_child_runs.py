@@ -711,6 +711,8 @@ class ChildRunRegistry:
         async with self._admission_lock:
             is_waiting = False
             while True:
+                # Cleared before the count, so that a change during the refresh below wakes the wait at once.
+                self._capacity_changed.clear()
                 if self._count_active() < self._max_concurrent_runs:
                     return
                 # A stale status can only make the count too high, so the runs are fetched only at the limit.
@@ -725,7 +727,6 @@ class ChildRunRegistry:
                 if not is_waiting:
                     is_waiting = True
                     logger.info('%s is waiting, since %d child runs are active', subject, self._max_concurrent_runs)
-                self._capacity_changed.clear()
                 # Wake up without a change as well, to fetch the runs whose status got stale.
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(self._capacity_changed.wait(), STATUS_MAX_AGE_SECS)
