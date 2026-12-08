@@ -461,8 +461,8 @@ class ChildRunRegistry:
         self._abort_generation = 0
         """Counts the `reset_abort` calls. An abort that outlives a reset aborts no runs, since the runs it would read
         belong to the next entry of the Actor."""
-        self._abort_started = asyncio.Event()
-        """Set once the abort begins, to wake up the starts that wait for account resources."""
+        self._resource_waits_stopped = asyncio.Event()
+        """Set once the abort begins or the parent exits, to wake up the starts that wait for account resources."""
         self._warned_excessive_runs = False
         self._starts_in_flight = 0
         """Number of start requests that are sent and whose runs are not recorded yet."""
@@ -513,10 +513,9 @@ class ChildRunRegistry:
 
         Raises:
             ValueError: If the run recorded under `key` was started with a different request.
-            RuntimeError: If a new run would start while this Actor is exiting, or would have to wait for account
-                resources while this Actor run is being aborted, or if this Actor run is being aborted or is exiting,
-                and `abort_with_parent` is set for a new run, or for a recorded active run that is not marked yet. No
-                run is started or returned.
+            RuntimeError: If a new run would start while this Actor is exiting, or if this Actor run is being aborted
+                or is exiting, and a new run would have to wait for account resources, or `abort_with_parent` is set
+                for a new run, or for a recorded active run that is not marked yet. No run is started or returned.
         """
         # Errors name the run by the `run_name` the caller passed, not by its key.
         name = run_name_from_key(key) or key
@@ -602,9 +601,8 @@ class ChildRunRegistry:
             The run, and its key in the registry.
 
         Raises:
-            RuntimeError: If this Actor is exiting, or `abort_with_parent` is set and this Actor run is being aborted
-                or is exiting, or the start would have to wait for account resources while this Actor run is being
-                aborted. No run is started.
+            RuntimeError: If this Actor is exiting, or this Actor run is being aborted or is exiting, and
+                `abort_with_parent` is set or the start would have to wait for account resources. No run is started.
         """
         # The lock lets an abort of the child runs wait until the start is recorded.
         async with self._hold(asyncio.Lock(), marks=abort_with_parent):
@@ -667,23 +665,24 @@ class ChildRunRegistry:
 
         Raises:
             ApifyApiError: `exc`, if the deadline passed.
-            RuntimeError: If this Actor run is being aborted.
+            RuntimeError: If this Actor run is being aborted or is exiting.
         """
         delay = _retry_delay(exc, deadline)
 
         run_label = 'a child run' if name is None else f'child run "{name}"'
-        if not self._abort_started.is_set():
+        if not self._resource_waits_stopped.is_set():
             logger.info('Not enough resources to start %s, retrying in %.3g s: %s', run_label, delay, exc.message)
             try:
-                await asyncio.wait_for(self._abort_started.wait(), delay)
+                await asyncio.wait_for(self._resource_waits_stopped.wait(), delay)
             except TimeoutError:
                 return
 
+        self._check_not_closed(name)
         # The parent is killed soon, and its abort can wait for the lock of this start.
         subject = 'A child run' if name is None else f'Child run "{name}"'
         raise RuntimeError(
-            f'{subject} was not started, since this Actor run is being aborted and the account lacks the '
-            'resources for the run.'
+            f'{subject} was not started, since this Actor run is being aborted or is exiting, and the account lacks '
+            'the resources for the run.'
         ) from exc
 
     def child_runs(self, default_client: ApifyClientAsync) -> list[ChildRunClient]:
@@ -735,7 +734,7 @@ class ChildRunRegistry:
         """
         if self._abort_task is None:
             self._abort_task = asyncio.create_task(self._wait_for_abort_requests(client))
-            self._abort_started.set()
+            self._resource_waits_stopped.set()
             # The calls that wait for the concurrency limit hold the locks that the abort waits for, and give up now.
             self._capacity_changed.set()
         # A caller that is cancelled does not cancel the wait of the others.
@@ -749,7 +748,7 @@ class ChildRunRegistry:
         """
         self._abort_task = None
         self._abort_generation += 1
-        self._abort_started.clear()
+        self._resource_waits_stopped.clear()
 
     async def _wait_for_abort_requests(self, default_client: ApifyClientAsync) -> None:
         self._abort_requests_task = asyncio.create_task(self._abort_runs_with_parent(default_client))
@@ -1002,10 +1001,11 @@ class ChildRunRegistry:
     def close(self) -> None:
         """Reject every start that is not sent yet, since the parent is exiting."""
         self._is_closed = True
-        # Wake the starts held back by a reboot or metamorph, and the ones waiting for the concurrency limit, so that
-        # they raise.
+        # Wake the starts held back by a reboot or metamorph, and the ones waiting for the concurrency limit or for
+        # account resources, so that they raise.
         self._starts_allowed.set()
         self._capacity_changed.set()
+        self._resource_waits_stopped.set()
 
     async def wait_for_starts_in_flight(self, *, deadline: float | None = None) -> None:
         """Wait until every start request that is already sent has its run recorded.
@@ -1052,6 +1052,7 @@ class ChildRunRegistry:
             ValueError: If the stored registry is malformed.
         """
         self._is_closed = False
+        self._resource_waits_stopped.clear()
         self._pause_count = 0
         self._starts_allowed.set()
         async with self._lock:

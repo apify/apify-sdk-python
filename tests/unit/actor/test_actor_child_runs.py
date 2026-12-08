@@ -3220,15 +3220,21 @@ async def test_wait_for_resources_does_nothing_for_a_recorded_run(
     assert apify_client_async_patcher.calls['actor']['start'] == []
 
 
+@pytest.mark.parametrize('abort_with_parent', [pytest.param(False, id='unmarked'), pytest.param(True, id='marked')])
 async def test_start_waiting_for_resources_raises_once_aborting(
-    apify_client_async_patcher: ApifyClientAsyncPatcher, apify_event_manager: ApifyEventManager
+    apify_client_async_patcher: ApifyClientAsyncPatcher,
+    apify_event_manager: ApifyEventManager,
+    *,
+    abort_with_parent: bool,
 ) -> None:
-    """After `ABORTING`, a tracked start that waits for resources raises and starts no run."""
+    """After `ABORTING`, a tracked start that waits for resources raises, starts no run and does not hold the abort."""
     start_run = Mock(side_effect=make_resource_limit_error())
     apify_client_async_patcher.patch('actor', 'start', replacement_method=start_run)
 
     async with Actor:
-        waiting_start = asyncio.create_task(Actor.start('some-actor', wait_for_resources=True))
+        waiting_start = asyncio.create_task(
+            Actor.start('some-actor', abort_with_parent=abort_with_parent, wait_for_resources=True)
+        )
         await asyncio.sleep(0.05)
         apify_event_manager.emit(event=Event.ABORTING, event_data=EventAbortingData())
         with pytest.raises(RuntimeError, match='the account lacks the resources for the run'):
@@ -3238,6 +3244,39 @@ async def test_start_waiting_for_resources_raises_once_aborting(
 
     assert start_run.call_count == 1
     assert child_runs == []
+
+
+async def test_start_waiting_for_resources_raises_when_the_actor_exits(
+    apify_client_async_patcher: ApifyClientAsyncPatcher,
+) -> None:
+    """A tracked start that waits for resources raises once the Actor exits."""
+    start_run = Mock(side_effect=make_resource_limit_error())
+    apify_client_async_patcher.patch('actor', 'start', replacement_method=start_run)
+
+    async with Actor:
+        waiting_start = asyncio.create_task(Actor.start('some-actor', wait_for_resources=True))
+        await asyncio.sleep(0.05)
+
+    with pytest.raises(RuntimeError, match='is being aborted or is exiting'):
+        await asyncio.wait_for(waiting_start, timeout=1)
+    assert start_run.call_count == 1
+
+
+async def test_close_stops_a_start_that_waits_for_resources() -> None:
+    """Closing the registry at a reboot or metamorph exit makes a start that waits for resources raise at once."""
+    client = Mock()
+    start_run = AsyncMock(side_effect=make_resource_limit_error())
+
+    async with Actor:
+        registry = ChildRunRegistry(max_concurrent_runs=None, default_client=lambda: client)
+        await registry.load()
+        start = asyncio.create_task(registry.start(client=client, start_run=start_run, wait_for_resources=True))
+        await asyncio.sleep(0.05)
+        registry.close()
+        with pytest.raises(RuntimeError, match='since this Actor is exiting'):
+            await asyncio.wait_for(start, timeout=1)
+
+    assert start_run.await_count == 1
 
 
 async def test_reboot_does_not_wait_for_a_start_that_waits_for_resources(
