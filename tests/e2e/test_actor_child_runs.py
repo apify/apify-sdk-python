@@ -9,7 +9,7 @@ import pytest
 
 from .._utils import generate_unique_resource_name, poll_until_condition
 from apify import Actor
-from apify._child_runs import CHILD_RUNS_KEY
+from apify._child_runs import CHILD_RUNS_KEY, TERMINAL_RUN_STATUSES
 
 if TYPE_CHECKING:
     from apify_client import ApifyClientAsync
@@ -17,19 +17,30 @@ if TYPE_CHECKING:
     from .conftest import MakeActorFunction, RunActorFunction
 
 
-async def wait_for_first_child_run_id(apify_client_async: ApifyClientAsync, key_value_store_id: str) -> str:
-    """Wait until the run with the given default key-value store records a child run, and return its ID."""
-    key_value_store = apify_client_async.key_value_store(key_value_store_id)
-    record = await poll_until_condition(
-        lambda: key_value_store.get_record(CHILD_RUNS_KEY),
-        lambda record: bool(record and record['value']['runs']),
+async def wait_for_first_child_run_id(apify_client_async: ApifyClientAsync, run_id: str) -> str:
+    """Wait until the run with the given ID records a child run, and return the ID of that child run.
+
+    The wait stops early when the run finishes, since a finished run records no more child runs.
+    """
+    run_client = apify_client_async.run(run_id)
+
+    async def get_status_and_registry() -> tuple[str | None, dict | None]:
+        # The status is read first, so a run that finished after recording a child run has the record in the result.
+        run = await run_client.get()
+        registry_record = await run_client.key_value_store().get_record(CHILD_RUNS_KEY)
+        return (run.status if run else None), registry_record
+
+    status, registry_record = await poll_until_condition(
+        get_status_and_registry,
+        lambda state: bool(state[1] and state[1]['value']['runs']) or state[0] in TERMINAL_RUN_STATUSES,
         timeout=300,
         poll_interval=2,
         backoff_factor=1.2,
     )
-    assert record is not None, 'The run did not record a child run in time.'
-    assert record['value']['runs'], 'The run did not record a child run in time.'
-    first_record = next(iter(record['value']['runs'].values()))
+    assert registry_record is not None, f'The run {run_id} did not record a child run (status {status}).'
+    records = registry_record['value']['runs']
+    assert records, f'The run {run_id} did not record a child run (status {status}).'
+    first_record = next(iter(records.values()))
     return first_record['runId']
 
 
@@ -130,7 +141,7 @@ async def test_named_child_run_is_aborted_with_parent(
     actor = await make_actor(label='child-run-abort-with-parent', main_func=main)
     parent_run = await actor.start()
 
-    child_run_id = await wait_for_first_child_run_id(apify_client_async, parent_run.default_key_value_store_id)
+    child_run_id = await wait_for_first_child_run_id(apify_client_async, parent_run.id)
     parent_run_client = apify_client_async.run(parent_run.id)
     await parent_run_client.abort(gracefully=True)
     await parent_run_client.wait_for_finish(wait_duration=timedelta(seconds=120))
@@ -372,15 +383,22 @@ async def test_child_run_recorded_before_reboot_is_aborted_with_parent(
     parent_run = await actor.start()
     parent_run_client = apify_client_async.run(parent_run.id)
 
-    log = await poll_until_condition(
-        parent_run_client.log().get,
-        lambda log: bool(log and 'Waiting for the abort' in log),
+    async def get_status_and_log() -> tuple[str | None, str | None]:
+        # The status is read first, so a run that finished after logging the message has it in the result.
+        run = await parent_run_client.get()
+        log = await parent_run_client.log().get()
+        return (run.status if run else None), log
+
+    # The wait stops early when the parent run finishes, e.g. after a failed assertion.
+    status, log = await poll_until_condition(
+        get_status_and_log,
+        lambda state: bool(state[1] and 'Waiting for the abort' in state[1]) or state[0] in TERMINAL_RUN_STATUSES,
         timeout=300,
         poll_interval=2,
         backoff_factor=1.2,
     )
-    assert log is not None
-    assert 'Waiting for the abort' in log, f'The parent run did not start waiting in time:\n{log}'
+    assert log is not None, f'The parent run has no log (status {status}).'
+    assert 'Waiting for the abort' in log, f'The parent run did not start waiting (status {status}):\n{log}'
 
     await parent_run_client.abort(gracefully=True)
     parent_run_result = await parent_run_client.wait_for_finish(wait_duration=timedelta(seconds=120))
@@ -416,10 +434,8 @@ async def test_abort_with_parent_propagates_to_grandchild_run(
     parent_run = await actor.start()
     parent_run_client = apify_client_async.run(parent_run.id)
 
-    child_run_id = await wait_for_first_child_run_id(apify_client_async, parent_run.default_key_value_store_id)
-    child_run = await apify_client_async.run(child_run_id).get()
-    assert child_run is not None
-    grandchild_run_id = await wait_for_first_child_run_id(apify_client_async, child_run.default_key_value_store_id)
+    child_run_id = await wait_for_first_child_run_id(apify_client_async, parent_run.id)
+    grandchild_run_id = await wait_for_first_child_run_id(apify_client_async, child_run_id)
 
     await parent_run_client.abort(gracefully=True)
     parent_run_result = await parent_run_client.wait_for_finish(wait_duration=timedelta(seconds=120))
