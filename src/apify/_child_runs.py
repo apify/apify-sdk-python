@@ -653,9 +653,9 @@ class ChildRunRegistry:
                     return run, await record_run(run)
             if deadline is None:
                 deadline = _retry_deadline(wait_for_resources=wait_for_resources)
-            await self._wait_for_resources(name, rejection, deadline)
+            await self._sleep_before_retry(name, rejection, deadline)
 
-    async def _wait_for_resources(self, name: str | None, exc: ApifyApiError, deadline: float) -> None:
+    async def _sleep_before_retry(self, name: str | None, exc: ApifyApiError, deadline: float) -> None:
         """Wait before the next attempt to start a run that the API rejected for lack of account resources.
 
         Args:
