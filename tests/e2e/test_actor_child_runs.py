@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import itertools
 from datetime import timedelta
 from typing import TYPE_CHECKING
+
+from apify_client.errors import ApifyApiError
 
 from .._utils import generate_unique_resource_name, poll_until_condition
 from apify import Actor
@@ -40,6 +43,24 @@ async def wait_for_first_child_run_id(apify_client_async: ApifyClientAsync, run_
     assert records, f'The run {run_id} did not record a child run (status {status}).'
     first_record = next(iter(records.values()))
     return first_record['runId']
+
+
+async def abort_run_and_child_runs(apify_client_async: ApifyClientAsync, run_id: str) -> None:
+    """Abort the run with the given ID and the child runs it recorded, recursively, where they are still active.
+
+    The tests call this in their cleanup, so that a failed test does not leave its runs sleeping until their timeout.
+    """
+    run_client = apify_client_async.run(run_id)
+    run = await run_client.get()
+    if run is None:
+        return
+    if run.status not in TERMINAL_RUN_STATUSES:
+        # The run can finish between the fetch and the abort.
+        with contextlib.suppress(ApifyApiError):
+            await run_client.abort()
+    registry_record = await run_client.key_value_store().get_record(CHILD_RUNS_KEY)
+    records = registry_record['value']['runs'].values() if registry_record else []
+    await asyncio.gather(*(abort_run_and_child_runs(apify_client_async, record['runId']) for record in records))
 
 
 async def test_named_child_run_is_reattached_after_reboot(
@@ -139,14 +160,17 @@ async def test_named_child_run_is_aborted_with_parent(
     actor = await make_actor(label='child-run-abort-with-parent', main_func=main)
     parent_run = await actor.start()
 
-    child_run_id = await wait_for_first_child_run_id(apify_client_async, parent_run.id)
-    parent_run_client = apify_client_async.run(parent_run.id)
-    await parent_run_client.abort(gracefully=True)
-    await parent_run_client.wait_for_finish(wait_duration=timedelta(seconds=120))
+    try:
+        child_run_id = await wait_for_first_child_run_id(apify_client_async, parent_run.id)
+        parent_run_client = apify_client_async.run(parent_run.id)
+        await parent_run_client.abort(gracefully=True)
+        await parent_run_client.wait_for_finish(wait_duration=timedelta(seconds=120))
 
-    child_run = await apify_client_async.run(child_run_id).wait_for_finish(wait_duration=timedelta(seconds=120))
-    assert child_run is not None
-    assert child_run.status == 'ABORTED'
+        child_run = await apify_client_async.run(child_run_id).wait_for_finish(wait_duration=timedelta(seconds=120))
+        assert child_run is not None
+        assert child_run.status == 'ABORTED'
+    finally:
+        await abort_run_and_child_runs(apify_client_async, parent_run.id)
 
 
 async def test_unnamed_child_runs_are_listed_after_reboot(
@@ -309,7 +333,6 @@ async def test_marked_child_run_is_aborted_when_parent_exits(
         *(run_actor(actor, run_input={'exit_mode': exit_mode}) for exit_mode in expected_parent_statuses)
     )
 
-    unmarked_run_ids = []
     try:
         for exit_mode, run_result in zip(expected_parent_statuses, run_results, strict=True):
             expected_parent_status = expected_parent_statuses[exit_mode]
@@ -320,7 +343,6 @@ async def test_marked_child_run_is_aborted_when_parent_exits(
             assert registry_record is not None, f'{exit_mode}: registry_record is None'
             marked_record = registry_record['value']['runs']['name:marked']
             unmarked_record = registry_record['value']['runs']['name:unmarked']
-            unmarked_run_ids.append(unmarked_record['runId'])
 
             # The parent records the status returned by the abort request.
             assert marked_record['status'] in {'ABORTING', 'ABORTED'}, f'{exit_mode}: {marked_record["status"]}'
@@ -337,7 +359,7 @@ async def test_marked_child_run_is_aborted_when_parent_exits(
                 f'{exit_mode}: unmarked_run.status={unmarked_run.status}'
             )
     finally:
-        await asyncio.gather(*(apify_client_async.run(run_id).abort() for run_id in unmarked_run_ids))
+        await asyncio.gather(*(abort_run_and_child_runs(apify_client_async, run.id) for run in run_results))
 
 
 async def test_child_run_recorded_before_reboot_is_aborted_with_parent(
@@ -387,30 +409,33 @@ async def test_child_run_recorded_before_reboot_is_aborted_with_parent(
         log = await parent_run_client.log().get()
         return (run.status if run else None), log
 
-    # The wait stops early when the parent run finishes, e.g. after a failed assertion.
-    status, log = await poll_until_condition(
-        get_status_and_log,
-        lambda state: bool(state[1] and 'Waiting for the abort' in state[1]) or state[0] in TERMINAL_RUN_STATUSES,
-        timeout=300,
-        poll_interval=2,
-        backoff_factor=1.2,
-    )
-    assert log is not None, f'The parent run has no log (status {status}).'
-    assert 'Waiting for the abort' in log, f'The parent run did not start waiting (status {status}):\n{log}'
+    try:
+        # The wait stops early when the parent run finishes, e.g. after a failed assertion.
+        status, log = await poll_until_condition(
+            get_status_and_log,
+            lambda state: bool(state[1] and 'Waiting for the abort' in state[1]) or state[0] in TERMINAL_RUN_STATUSES,
+            timeout=300,
+            poll_interval=2,
+            backoff_factor=1.2,
+        )
+        assert log is not None, f'The parent run has no log (status {status}).'
+        assert 'Waiting for the abort' in log, f'The parent run did not start waiting (status {status}):\n{log}'
 
-    await parent_run_client.abort(gracefully=True)
-    parent_run_result = await parent_run_client.wait_for_finish(wait_duration=timedelta(seconds=120))
-    assert parent_run_result is not None
-    assert parent_run_result.status == 'ABORTED'
-    assert parent_run_result.stats.reboot_count == 1
+        await parent_run_client.abort(gracefully=True)
+        parent_run_result = await parent_run_client.wait_for_finish(wait_duration=timedelta(seconds=120))
+        assert parent_run_result is not None
+        assert parent_run_result.status == 'ABORTED'
+        assert parent_run_result.stats.reboot_count == 1
 
-    child_run_id_record = await parent_run_client.key_value_store().get_record('child_run_id')
-    assert child_run_id_record is not None
-    child_run = await apify_client_async.run(child_run_id_record['value']).wait_for_finish(
-        wait_duration=timedelta(seconds=120)
-    )
-    assert child_run is not None
-    assert child_run.status == 'ABORTED'
+        child_run_id_record = await parent_run_client.key_value_store().get_record('child_run_id')
+        assert child_run_id_record is not None
+        child_run = await apify_client_async.run(child_run_id_record['value']).wait_for_finish(
+            wait_duration=timedelta(seconds=120)
+        )
+        assert child_run is not None
+        assert child_run.status == 'ABORTED'
+    finally:
+        await abort_run_and_child_runs(apify_client_async, parent_run.id)
 
 
 async def test_abort_with_parent_propagates_to_grandchild_run(
@@ -432,18 +457,21 @@ async def test_abort_with_parent_propagates_to_grandchild_run(
     parent_run = await actor.start()
     parent_run_client = apify_client_async.run(parent_run.id)
 
-    child_run_id = await wait_for_first_child_run_id(apify_client_async, parent_run.id)
-    grandchild_run_id = await wait_for_first_child_run_id(apify_client_async, child_run_id)
+    try:
+        child_run_id = await wait_for_first_child_run_id(apify_client_async, parent_run.id)
+        grandchild_run_id = await wait_for_first_child_run_id(apify_client_async, child_run_id)
 
-    await parent_run_client.abort(gracefully=True)
-    parent_run_result = await parent_run_client.wait_for_finish(wait_duration=timedelta(seconds=120))
-    assert parent_run_result is not None
-    assert parent_run_result.status == 'ABORTED'
+        await parent_run_client.abort(gracefully=True)
+        parent_run_result = await parent_run_client.wait_for_finish(wait_duration=timedelta(seconds=120))
+        assert parent_run_result is not None
+        assert parent_run_result.status == 'ABORTED'
 
-    for run_id in (child_run_id, grandchild_run_id):
-        run = await apify_client_async.run(run_id).wait_for_finish(wait_duration=timedelta(seconds=120))
-        assert run is not None
-        assert run.status == 'ABORTED', f'Run {run_id} is {run.status}.'
+        for run_id in (child_run_id, grandchild_run_id):
+            run = await apify_client_async.run(run_id).wait_for_finish(wait_duration=timedelta(seconds=120))
+            assert run is not None
+            assert run.status == 'ABORTED', f'Run {run_id} is {run.status}.'
+    finally:
+        await abort_run_and_child_runs(apify_client_async, parent_run.id)
 
 
 async def test_concurrency_limit_holds_back_child_runs_across_reboot(
@@ -544,33 +572,37 @@ async def test_named_child_run_aborted_on_exit_is_returned_after_resurrection(
 
     actor = await make_actor(label='child-run-resurrect', main_func=main)
     run_result = await run_actor(actor)
-    assert run_result.status == 'SUCCEEDED'
 
-    parent_run_client = apify_client_async.run(run_result.id)
-    parent_kvs = parent_run_client.key_value_store()
-    child_run_id_record = await parent_kvs.get_record('child_run_id')
-    assert child_run_id_record is not None
-    child_run_client = apify_client_async.run(child_run_id_record['value'])
+    try:
+        assert run_result.status == 'SUCCEEDED'
 
-    child_run = await child_run_client.wait_for_finish(wait_duration=timedelta(seconds=120))
-    assert child_run is not None
-    assert child_run.status == 'ABORTED'
+        parent_run_client = apify_client_async.run(run_result.id)
+        parent_kvs = parent_run_client.key_value_store()
+        child_run_id_record = await parent_kvs.get_record('child_run_id')
+        assert child_run_id_record is not None
+        child_run_client = apify_client_async.run(child_run_id_record['value'])
 
-    await parent_run_client.resurrect()
-    resurrected_run = await parent_run_client.wait_for_finish(wait_duration=timedelta(seconds=600))
-    assert resurrected_run is not None
-    assert resurrected_run.status == 'SUCCEEDED'
+        child_run = await child_run_client.wait_for_finish(wait_duration=timedelta(seconds=120))
+        assert child_run is not None
+        assert child_run.status == 'ABORTED'
 
-    is_resurrected_record = await parent_kvs.get_record('is_resurrected')
-    assert is_resurrected_record is not None
-    assert is_resurrected_record['value'] is True
+        await parent_run_client.resurrect()
+        resurrected_run = await parent_run_client.wait_for_finish(wait_duration=timedelta(seconds=600))
+        assert resurrected_run is not None
+        assert resurrected_run.status == 'SUCCEEDED'
 
-    # The SDK does not resurrect the aborted child run.
-    child_run = await child_run_client.get()
-    assert child_run is not None
-    assert child_run.status == 'ABORTED'
-    # The parent run and the one child run it started.
-    assert (await actor.runs().list()).total == 2
+        is_resurrected_record = await parent_kvs.get_record('is_resurrected')
+        assert is_resurrected_record is not None
+        assert is_resurrected_record['value'] is True
+
+        # The SDK does not resurrect the aborted child run.
+        child_run = await child_run_client.get()
+        assert child_run is not None
+        assert child_run.status == 'ABORTED'
+        # The parent run and the one child run it started.
+        assert (await actor.runs().list()).total == 2
+    finally:
+        await abort_run_and_child_runs(apify_client_async, run_result.id)
 
 
 async def test_named_call_replaces_deleted_child_run(
