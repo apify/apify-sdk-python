@@ -89,7 +89,6 @@ async def test_named_child_run_is_reattached_after_reboot(
             assert run_ids == [child_run_id], f'run_ids={run_ids}, child_run_id={child_run_id}'
 
             run = await Actor.call(actor_id=actor_id, run_input={'is_child': True}, run_name='child')
-            assert run is not None, 'run is None'
             assert run.id == child_run_id, f'run.id={run.id}, child_run_id={child_run_id}'
             assert run.status == 'SUCCEEDED', f'run.status={run.status}'
 
@@ -497,7 +496,7 @@ async def test_concurrency_limit_holds_back_child_runs_across_reboot(
                 await Actor.reboot()
                 return
 
-            # The limit is checked against the run started before the reboot only while that run is active.
+            # The limit holds back the new starts only while the run from before the reboot is still active.
             (first_child_run,) = await Actor.child_runs()
             first_run = await first_child_run.get()
             assert first_run is not None, 'first_run is None'
@@ -542,7 +541,7 @@ async def test_named_child_run_aborted_on_exit_is_returned_after_resurrection(
     run_actor: RunActorFunction,
     apify_client_async: ApifyClientAsync,
 ) -> None:
-    """A resurrected parent gets its child runs back, and a named call returns the child aborted on exit `ABORTED`."""
+    """A resurrected parent gets its child runs back, and a named start returns the child aborted on exit `ABORTED`."""
 
     async def main() -> None:
         async with Actor:
@@ -613,8 +612,6 @@ async def test_named_call_replaces_deleted_child_run(
     """A named call whose recorded child run was deleted starts a new run and records it under the same name."""
 
     async def main() -> None:
-        from datetime import timedelta
-
         async with Actor:
             actor_input = (await Actor.get_input()) or {}
             if actor_input.get('is_child') is True:
@@ -633,9 +630,7 @@ async def test_named_call_replaces_deleted_child_run(
             else:
                 raise AssertionError(f'The deleted run {first_run.id} is still returned by the API.')
 
-            second_run = await Actor.call(
-                actor_id=actor_id, run_input={'is_child': True}, run_name='child', wait=timedelta(seconds=120)
-            )
+            second_run = await Actor.call(actor_id=actor_id, run_input={'is_child': True}, run_name='child')
             assert second_run.id != first_run.id, f'second_run.id={second_run.id}, first_run.id={first_run.id}'
             assert second_run.status == 'SUCCEEDED', f'second_run.status={second_run.status}'
 
@@ -680,7 +675,6 @@ async def test_named_task_run_is_reattached_after_reboot(
             assert run_ids == [child_run_id], f'run_ids={run_ids}, child_run_id={child_run_id}'
 
             run = await Actor.call_task(task_id, run_name='child')
-            assert run is not None, 'run is None'
             assert run.id == child_run_id, f'run.id={run.id}, child_run_id={child_run_id}'
             assert run.status == 'SUCCEEDED', f'run.status={run.status}'
 
