@@ -5,8 +5,6 @@ import itertools
 from datetime import timedelta
 from typing import TYPE_CHECKING
 
-import pytest
-
 from .._utils import generate_unique_resource_name, poll_until_condition
 from apify import Actor
 from apify._child_runs import CHILD_RUNS_KEY, TERMINAL_RUN_STATUSES
@@ -277,22 +275,12 @@ async def test_implicit_run_name_resolves_identical_call_after_reboot(
     assert (await actor.runs().list()).total == 4
 
 
-@pytest.mark.parametrize(
-    ('exit_mode', 'expected_parent_status'),
-    [
-        pytest.param('exit', 'SUCCEEDED', id='normal exit'),
-        pytest.param('fail', 'FAILED', id='Actor.fail()'),
-        pytest.param('exception', 'FAILED', id='exception in the Actor context'),
-    ],
-)
 async def test_marked_child_run_is_aborted_when_parent_exits(
     make_actor: MakeActorFunction,
     run_actor: RunActorFunction,
     apify_client_async: ApifyClientAsync,
-    exit_mode: str,
-    expected_parent_status: str,
 ) -> None:
-    """A child run with `abort_with_parent` is aborted when the parent exits, and an unmarked one keeps running."""
+    """A marked child run is aborted on every kind of parent exit, and an unmarked one keeps running."""
 
     async def main() -> None:
         async with Actor:
@@ -314,32 +302,42 @@ async def test_marked_child_run_is_aborted_when_parent_exits(
                 raise RuntimeError('The parent run fails on purpose.')
 
     actor = await make_actor(label='child-run-exit-abort', main_func=main)
-    run_result = await run_actor(actor, run_input={'exit_mode': exit_mode})
 
-    registry_record = await apify_client_async.key_value_store(run_result.default_key_value_store_id).get_record(
-        CHILD_RUNS_KEY
+    # One build serves every exit mode, and the parent runs go in parallel.
+    expected_parent_statuses = {'exit': 'SUCCEEDED', 'fail': 'FAILED', 'exception': 'FAILED'}
+    run_results = await asyncio.gather(
+        *(run_actor(actor, run_input={'exit_mode': exit_mode}) for exit_mode in expected_parent_statuses)
     )
-    assert registry_record is not None
-    marked_record = registry_record['value']['runs']['name:marked']
-    unmarked_record = registry_record['value']['runs']['name:unmarked']
-    unmarked_run_client = apify_client_async.run(unmarked_record['runId'])
 
+    unmarked_run_ids = []
     try:
-        assert run_result.status == expected_parent_status
-        # The parent records the status returned by the abort request.
-        assert marked_record['status'] in {'ABORTING', 'ABORTED'}
+        for exit_mode, run_result in zip(expected_parent_statuses, run_results, strict=True):
+            expected_parent_status = expected_parent_statuses[exit_mode]
+            assert run_result.status == expected_parent_status, f'{exit_mode}: run_result.status={run_result.status}'
 
-        marked_run = await apify_client_async.run(marked_record['runId']).wait_for_finish(
-            wait_duration=timedelta(seconds=120)
-        )
-        assert marked_run is not None
-        assert marked_run.status == 'ABORTED'
+            parent_kvs = apify_client_async.key_value_store(run_result.default_key_value_store_id)
+            registry_record = await parent_kvs.get_record(CHILD_RUNS_KEY)
+            assert registry_record is not None, f'{exit_mode}: registry_record is None'
+            marked_record = registry_record['value']['runs']['name:marked']
+            unmarked_record = registry_record['value']['runs']['name:unmarked']
+            unmarked_run_ids.append(unmarked_record['runId'])
 
-        unmarked_run = await unmarked_run_client.get()
-        assert unmarked_run is not None
-        assert unmarked_run.status in {'READY', 'RUNNING'}
+            # The parent records the status returned by the abort request.
+            assert marked_record['status'] in {'ABORTING', 'ABORTED'}, f'{exit_mode}: {marked_record["status"]}'
+
+            marked_run = await apify_client_async.run(marked_record['runId']).wait_for_finish(
+                wait_duration=timedelta(seconds=120)
+            )
+            assert marked_run is not None, f'{exit_mode}: marked_run is None'
+            assert marked_run.status == 'ABORTED', f'{exit_mode}: marked_run.status={marked_run.status}'
+
+            unmarked_run = await apify_client_async.run(unmarked_record['runId']).get()
+            assert unmarked_run is not None, f'{exit_mode}: unmarked_run is None'
+            assert unmarked_run.status in {'READY', 'RUNNING'}, (
+                f'{exit_mode}: unmarked_run.status={unmarked_run.status}'
+            )
     finally:
-        await unmarked_run_client.abort()
+        await asyncio.gather(*(apify_client_async.run(run_id).abort() for run_id in unmarked_run_ids))
 
 
 async def test_child_run_recorded_before_reboot_is_aborted_with_parent(
