@@ -67,7 +67,7 @@ from apify.storages import Dataset, KeyValueStore, RequestQueue
 
 if TYPE_CHECKING:
     import logging
-    from collections.abc import Awaitable, Callable, MutableMapping
+    from collections.abc import Awaitable, Callable, Mapping, MutableMapping, Sequence
     from decimal import Decimal
     from types import TracebackType
     from typing import Self
@@ -75,11 +75,20 @@ if TYPE_CHECKING:
     from apify_client._literals import ActorPermissionLevel
     from apify_client._models import Run
     from apify_client._resource_clients import RunClientAsync
+    from apify_client.types import StreamedBodySource
     from crawlee._types import JsonSerializable
     from crawlee.proxy_configuration import _NewUrlFunction
 
     from apify._child_runs import ChildRunClient
     from apify._webhook import Webhook
+
+    RunInput = Mapping[str, Any] | Sequence[Mapping[str, Any]] | bytes | bytearray | str | StreamedBodySource
+    """Type for the `run_input` parameter on `Actor.start`, `Actor.call`, and `Actor.metamorph`.
+
+    A `dict`, or a list or tuple of `dict`s, is serialized to JSON when `content_type` is unset or JSON. Bytes and a
+    string are sent as they are, typically with a `content_type`, and a `StreamedBodySource` is streamed to the API in
+    chunks. An Actor with an input schema accepts only a JSON object.
+    """
 
 MainReturnType = TypeVar('MainReturnType')
 
@@ -1180,7 +1189,7 @@ class _ActorType:
     async def start(
         self,
         actor_id: str,
-        run_input: Any = None,
+        run_input: RunInput | None = None,
         *,
         token: str | None = None,
         content_type: str | None = None,
@@ -1202,7 +1211,9 @@ class _ActorType:
 
         Args:
             actor_id: The ID of the Actor to be run.
-            run_input: The input to pass to the Actor run.
+            run_input: The input to pass to the Actor run. A `dict`, or a list or tuple of `dict`s, is serialized to
+                JSON. Bytes, a string, and a stream such as an open file are sent as they are, typically with a
+                `content_type`.
             token: The Apify API token to use for this request (defaults to the `APIFY_TOKEN` environment variable).
             content_type: The content type of the input.
             build: Specifies the Actor build to run. It can be either a build tag or build number. By default,
@@ -1384,7 +1395,7 @@ class _ActorType:
     async def call(
         self,
         actor_id: str,
-        run_input: Any = None,
+        run_input: RunInput | None = None,
         *,
         token: str | None = None,
         content_type: str | None = None,
@@ -1407,7 +1418,9 @@ class _ActorType:
 
         Args:
             actor_id: The ID of the Actor to be run.
-            run_input: The input to pass to the Actor run.
+            run_input: The input to pass to the Actor run. A `dict`, or a list or tuple of `dict`s, is serialized to
+                JSON. Bytes, a string, and a stream such as an open file are sent as they are, typically with a
+                `content_type`.
             token: The Apify API token to use for this request (defaults to the `APIFY_TOKEN` environment variable).
             content_type: The content type of the input.
             build: Specifies the Actor build to run. It can be either a build tag or build number. By default,
@@ -1872,7 +1885,7 @@ class _ActorType:
     async def metamorph(
         self,
         target_actor_id: str,
-        run_input: Any = None,
+        run_input: RunInput | None = None,
         *,
         target_actor_build: str | None = None,
         content_type: str | None = None,
@@ -1889,7 +1902,9 @@ class _ActorType:
 
         Args:
             target_actor_id: ID of the target Actor that the run should be transformed into
-            run_input: The input to pass to the new run.
+            run_input: The input to pass to the new run. A `dict`, or a list or tuple of `dict`s, is serialized to JSON.
+                Bytes, a string, and a stream such as an open file are sent as they are, typically with a
+                `content_type`.
             target_actor_build: The build of the target Actor. It can be either a build tag or build number.
                 By default, the run uses the build specified in the default run configuration for the target Actor
                 (typically the latest build).

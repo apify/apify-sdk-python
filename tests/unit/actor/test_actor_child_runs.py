@@ -900,6 +900,7 @@ def test_checksum_ignores_json_content_type_and_empty_options() -> None:
         pytest.param('{"a": 1}', None, id='string'),
         pytest.param(b'{"a": 1}', None, id='bytes'),
         pytest.param(io.BytesIO(b'{"a": 1}'), None, id='stream'),
+        pytest.param(iter([b'{"a": ', b'1}']), None, id='iterator of chunks'),
         pytest.param({'a': 1}, 'text/plain', id='other content type'),
         pytest.param('{"a": 1', 'application/json', id='string with invalid JSON'),
     ],
