@@ -38,8 +38,7 @@ async def wait_for_first_child_run_id(apify_client_async: ApifyClientAsync, run_
         poll_interval=2,
         backoff_factor=1.2,
     )
-    assert registry_record is not None, f'The run {run_id} did not record a child run (status {status}).'
-    records = registry_record['value']['runs']
+    records = registry_record['value']['runs'] if registry_record else {}
     assert records, f'The run {run_id} did not record a child run (status {status}).'
     first_record = next(iter(records.values()))
     return first_record['runId']
