@@ -17,6 +17,22 @@ if TYPE_CHECKING:
     from .conftest import MakeActorFunction, RunActorFunction
 
 
+async def wait_for_first_child_run_id(apify_client_async: ApifyClientAsync, key_value_store_id: str) -> str:
+    """Wait until the run with the given default key-value store records a child run, and return its ID."""
+    key_value_store = apify_client_async.key_value_store(key_value_store_id)
+    record = await poll_until_condition(
+        lambda: key_value_store.get_record(CHILD_RUNS_KEY),
+        lambda record: bool(record and record['value']['runs']),
+        timeout=300,
+        poll_interval=2,
+        backoff_factor=1.2,
+    )
+    assert record is not None, 'The run did not record a child run in time.'
+    assert record['value']['runs'], 'The run did not record a child run in time.'
+    first_record = next(iter(record['value']['runs'].values()))
+    return first_record['runId']
+
+
 async def test_named_child_run_is_reattached_after_reboot(
     make_actor: MakeActorFunction,
     run_actor: RunActorFunction,
@@ -113,17 +129,8 @@ async def test_named_child_run_is_aborted_with_parent(
 
     actor = await make_actor(label='child-run-abort-with-parent', main_func=main)
     parent_run = await actor.start()
-    parent_kvs = apify_client_async.key_value_store(parent_run.default_key_value_store_id)
 
-    # Wait for the parent to record the child run.
-    for _ in range(60):
-        if record := await parent_kvs.get_record(CHILD_RUNS_KEY):
-            break
-        await asyncio.sleep(2)
-    else:
-        raise AssertionError('The parent run did not record the child run in time.')
-
-    child_run_id = record['value']['runs']['name:child']['runId']
+    child_run_id = await wait_for_first_child_run_id(apify_client_async, parent_run.default_key_value_store_id)
     parent_run_client = apify_client_async.run(parent_run.id)
     await parent_run_client.abort(gracefully=True)
     await parent_run_client.wait_for_finish(wait_duration=timedelta(seconds=120))
@@ -131,22 +138,6 @@ async def test_named_child_run_is_aborted_with_parent(
     child_run = await apify_client_async.run(child_run_id).wait_for_finish(wait_duration=timedelta(seconds=120))
     assert child_run is not None
     assert child_run.status == 'ABORTED'
-
-
-async def wait_for_first_child_run_id(apify_client_async: ApifyClientAsync, key_value_store_id: str) -> str:
-    """Wait until the run with the given default key-value store records a child run, and return its ID."""
-    key_value_store = apify_client_async.key_value_store(key_value_store_id)
-    record = await poll_until_condition(
-        lambda: key_value_store.get_record(CHILD_RUNS_KEY),
-        lambda record: bool(record and record['value']['runs']),
-        timeout=300,
-        poll_interval=2,
-        backoff_factor=1.2,
-    )
-    assert record is not None, 'The run did not record a child run in time.'
-    assert record['value']['runs'], 'The run did not record a child run in time.'
-    first_record = next(iter(record['value']['runs'].values()))
-    return first_record['runId']
 
 
 async def test_unnamed_child_runs_are_listed_after_reboot(
