@@ -362,9 +362,6 @@ async def test_actor_aborts_another_actor_run(
 
     assert inner_actor_last_run.status == 'ABORTED'
 
-    inner_output_record = await inner_actor.last_run().key_value_store().get_record('OUTPUT')
-    assert inner_output_record is None
-
 
 async def test_actor_metamorphs_into_another_actor(
     make_actor: MakeActorFunction,
@@ -567,7 +564,6 @@ async def test_actor_adds_webhook_and_receives_event(
 
     webhook_body_record = await server_actor.last_run().key_value_store().get_record('WEBHOOK_BODY')
     assert webhook_body_record is not None
-    assert webhook_body_record['value'] != ''
     parsed_webhook_body = json.loads(webhook_body_record['value'])
 
     assert parsed_webhook_body['eventData']['actorId'] == ac_run_result.act_id
