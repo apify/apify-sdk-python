@@ -46,6 +46,8 @@ from apify._child_runs import (
     checksum_run_options,
     implicit_key,
     name_key,
+    resendable_run_input,
+    start_untracked_run,
 )
 from apify._configuration import Configuration
 from apify._consts import (
@@ -1203,6 +1205,7 @@ class _ActorType:
         webhooks: list[Webhook] | None = None,
         run_name: str | None = None,
         abort_with_parent: bool | None = None,
+        wait_for_resources: bool | timedelta = False,
     ) -> Run:
         """Run an Actor on the Apify platform.
 
@@ -1255,6 +1258,14 @@ class _ActorType:
                 child runs are being aborted, a call with it raises a `RuntimeError` instead of starting a new run or
                 returning a recorded active run that is not marked yet. It needs child run tracking and cannot be
                 combined with a custom `token`.
+            wait_for_resources: Whether to retry the start while the account lacks the memory or a concurrent-run slot
+                for the run. The start is retried every 10 seconds. `True` retries until the run starts, and a
+                `timedelta` stops that long after the first rejection and raises the last error. A run that asks for
+                more memory than the account has in total never starts, so `True` retries it forever. A streamed
+                `run_input` that cannot be rewound, such as a generator, is sent only once, so its start is not retried.
+                It has no effect on a call that returns a recorded run. Nothing is recorded while the start is retried.
+                With child run tracking on, once this Actor run is being aborted or is exiting, a start that waits for
+                resources raises a `RuntimeError`.
 
         Returns:
             Info about the started Actor run
@@ -1271,13 +1282,14 @@ class _ActorType:
         client_webhooks = to_client_representations(webhooks)
 
         actor_client = client.actor(actor_id)
+        sent_input, wait_for_resources = resendable_run_input(run_input, wait_for_resources=wait_for_resources)
         run, _, _ = await self._start_child_run(
             run_name=run_name,
             client=client,
             timeout=timeout,
             start_run=partial(
                 actor_client.start,
-                run_input=run_input,
+                run_input=sent_input,
                 content_type=content_type,
                 build=build,
                 max_items=max_items,
@@ -1296,6 +1308,7 @@ class _ActorType:
                 webhooks=client_webhooks,
             ),
             abort_with_parent=abort_with_parent,
+            wait_for_resources=wait_for_resources,
         )
         return run
 
@@ -1411,6 +1424,7 @@ class _ActorType:
         logger: logging.Logger | Literal['default'] | None = 'default',
         run_name: str | None = None,
         abort_with_parent: bool | None = None,
+        wait_for_resources: bool | timedelta = False,
     ) -> Run:
         """Start an Actor on the Apify Platform and wait for it to finish before returning.
 
@@ -1466,6 +1480,14 @@ class _ActorType:
                 child runs are being aborted, a call with it raises a `RuntimeError` instead of starting a new run or
                 returning a recorded active run that is not marked yet. It needs child run tracking and cannot be
                 combined with a custom `token`.
+            wait_for_resources: Whether to retry the start while the account lacks the memory or a concurrent-run slot
+                for the run. The start is retried every 10 seconds. `True` retries until the run starts, and a
+                `timedelta` stops that long after the first rejection and raises the last error. A run that asks for
+                more memory than the account has in total never starts, so `True` retries it forever. A streamed
+                `run_input` that cannot be rewound, such as a generator, is sent only once, so its start is not retried.
+                It has no effect on a call that returns a recorded run. Nothing is recorded while the start is retried.
+                With child run tracking on, once this Actor run is being aborted or is exiting, a start that waits for
+                resources raises a `RuntimeError`.
 
         Returns:
             Info about the started Actor run.
@@ -1482,13 +1504,14 @@ class _ActorType:
         client_webhooks = to_client_representations(webhooks)
 
         actor_client = client.actor(actor_id)
+        sent_input, wait_for_resources = resendable_run_input(run_input, wait_for_resources=wait_for_resources)
         started_run, key, is_new = await self._start_child_run(
             run_name=run_name,
             client=client,
             timeout=timeout,
             start_run=partial(
                 actor_client.start,
-                run_input=run_input,
+                run_input=sent_input,
                 content_type=content_type,
                 build=build,
                 max_items=max_items,
@@ -1509,6 +1532,7 @@ class _ActorType:
                 webhooks=client_webhooks,
             ),
             abort_with_parent=abort_with_parent,
+            wait_for_resources=wait_for_resources,
         )
         # A recorded run was started by an earlier call, so only its new log lines are streamed.
         run = await self._wait_for_child_run(
@@ -1555,6 +1579,7 @@ class _ActorType:
         content_type: str | None = None,
         options: dict[str, Any],
         abort_with_parent: bool | None,
+        wait_for_resources: bool | timedelta,
     ) -> tuple[Run, str | None, bool]:
         """Start a child run and record it, or return the run recorded under its explicit or implicit run name.
 
@@ -1569,16 +1594,21 @@ class _ActorType:
         self._check_run_timeout(timeout)
 
         def start_run_now() -> Awaitable[Run]:
-            # `inherit` gets the time left when the request goes out, after any wait for the concurrency limit.
+            # `inherit` gets the time left when the request goes out, after any wait for the concurrency limit or for
+            # account resources.
             return start_run(run_timeout=self._resolve_run_timeout(timeout))
 
         if not self._child_run_registry.is_enabled:
-            return await start_run_now(), None, True
+            run = await start_untracked_run(start_run_now, wait_for_resources=wait_for_resources)
+            return run, None, True
 
         is_implicit = run_name is None and self.configuration.auto_memoize_child_runs
         if run_name is None and not is_implicit:
             run, key = await self._child_run_registry.start(
-                client=client, start_run=start_run_now, abort_with_parent=bool(abort_with_parent)
+                client=client,
+                start_run=start_run_now,
+                abort_with_parent=bool(abort_with_parent),
+                wait_for_resources=wait_for_resources,
             )
             return run, key, True
 
@@ -1598,6 +1628,7 @@ class _ActorType:
             client=client,
             start_run=start_run_now,
             abort_with_parent=abort_with_parent,
+            wait_for_resources=wait_for_resources,
         )
         return run, key, is_new
 
@@ -1674,6 +1705,7 @@ class _ActorType:
         token: str | None = None,
         run_name: str | None = None,
         abort_with_parent: bool | None = None,
+        wait_for_resources: bool | timedelta = False,
     ) -> Run:
         """Start an Actor task on the Apify Platform.
 
@@ -1724,6 +1756,13 @@ class _ActorType:
                 child runs are being aborted, a call with it raises a `RuntimeError` instead of starting a new run or
                 returning a recorded active run that is not marked yet. It needs child run tracking and cannot be
                 combined with a custom `token`.
+            wait_for_resources: Whether to retry the start while the account lacks the memory or a concurrent-run slot
+                for the run. The start is retried every 10 seconds. `True` retries until the run starts, and a
+                `timedelta` stops that long after the first rejection and raises the last error. A run that asks for
+                more memory than the account has in total never starts, so `True` retries it forever. It has no effect
+                on a call that returns a recorded run. Nothing is recorded while the start is retried. With child run
+                tracking on, once this Actor run is being aborted or is exiting, a start that waits for resources raises
+                a `RuntimeError`.
 
         Returns:
             Info about the started Actor run.
@@ -1758,6 +1797,7 @@ class _ActorType:
             run_input=task_input,
             options=checksum_run_options(build=build, webhooks=client_webhooks),
             abort_with_parent=abort_with_parent,
+            wait_for_resources=wait_for_resources,
         )
         return run
 
@@ -1779,6 +1819,7 @@ class _ActorType:
         token: str | None = None,
         run_name: str | None = None,
         abort_with_parent: bool | None = None,
+        wait_for_resources: bool | timedelta = False,
     ) -> Run:
         """Start an Actor task on the Apify Platform and wait for it to finish before returning.
 
@@ -1834,6 +1875,13 @@ class _ActorType:
                 child runs are being aborted, a call with it raises a `RuntimeError` instead of starting a new run or
                 returning a recorded active run that is not marked yet. It needs child run tracking and cannot be
                 combined with a custom `token`.
+            wait_for_resources: Whether to retry the start while the account lacks the memory or a concurrent-run slot
+                for the run. The start is retried every 10 seconds. `True` retries until the run starts, and a
+                `timedelta` stops that long after the first rejection and raises the last error. A run that asks for
+                more memory than the account has in total never starts, so `True` retries it forever. It has no effect
+                on a call that returns a recorded run. Nothing is recorded while the start is retried. With child run
+                tracking on, once this Actor run is being aborted or is exiting, a start that waits for resources raises
+                a `RuntimeError`.
 
         Returns:
             Info about the started Actor run.
@@ -1870,6 +1918,7 @@ class _ActorType:
             run_input=task_input,
             options=checksum_run_options(build=build, webhooks=client_webhooks),
             abort_with_parent=abort_with_parent,
+            wait_for_resources=wait_for_resources,
         )
         # A recorded run was started by an earlier call, so only its new log lines are streamed.
         run = await self._wait_for_child_run(
