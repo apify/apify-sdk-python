@@ -12,6 +12,7 @@ All notable changes to this project will be documented in this file.
 - Track every child run in a registry ([#1270](https://github.com/apify/apify-sdk-python/pull/1270)) ([e5436de](https://github.com/apify/apify-sdk-python/commit/e5436de0dab98aaa68ec7f0c3f672323d344a863)) by [@vdusek](https://github.com/vdusek), closes [#1129](https://github.com/apify/apify-sdk-python/issues/1129)
 - Add implicit run names with `auto_memoize_child_runs` ([#1249](https://github.com/apify/apify-sdk-python/pull/1249)) ([f0a4542](https://github.com/apify/apify-sdk-python/commit/f0a4542f054a9abe93b19579e3bfbd2fabc13636)) by [@vdusek](https://github.com/vdusek), closes [#1127](https://github.com/apify/apify-sdk-python/issues/1127)
 - Abort marked child runs when the parent aborts or exits ([#1250](https://github.com/apify/apify-sdk-python/pull/1250)) ([40ec157](https://github.com/apify/apify-sdk-python/commit/40ec15777781721cf1434ef20d12d62c26305567)) by [@vdusek](https://github.com/vdusek), closes [#1128](https://github.com/apify/apify-sdk-python/issues/1128)
+- Add a concurrency limit for child runs ([#1154](https://github.com/apify/apify-sdk-python/pull/1154)) ([bb757ab](https://github.com/apify/apify-sdk-python/commit/bb757ab8ab367433485479dc2778767f69adecf9)) by [@vdusek](https://github.com/vdusek), closes [#1138](https://github.com/apify/apify-sdk-python/issues/1138)
 
 ### 🐛 Bug Fixes
 
