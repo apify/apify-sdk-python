@@ -113,8 +113,9 @@ class ChargingManager(Protocol):
 
         This is relevant only for the pay-per-event pricing model.
 
-        When `count` exceeds the remaining budget, the events that fit are charged plus one more, so that the platform
-        detects the exhausted budget and terminates the run. A run already strictly over budget charges nothing.
+        When `count` exceeds the remaining budget, `charged_count` reports only the events that fit. On the platform,
+        the API receives the full `count` of a priced event and bills events only up to the run's maximum total charge,
+        then terminates the run.
 
         Args:
             event_name: Name of the event to be charged for.
@@ -131,7 +132,11 @@ class ChargingManager(Protocol):
         """
 
     def calculate_total_charged_amount(self) -> Decimal:
-        """Calculate the total amount of money charged for pay-per-event events so far."""
+        """Calculate the total price of the pay-per-event events counted so far.
+
+        The total includes the full `count` of every charge, so past the budget it can exceed the maximum total charge,
+        which caps what the platform bills.
+        """
 
     def calculate_max_event_charge_count_within_limit(self, event_name: str) -> int | None:
         """Calculate how many instances of an event can be charged before we reach the configured limit.
@@ -148,6 +153,8 @@ class ChargingManager(Protocol):
 
     def get_charged_event_count(self, event_name: str) -> int:
         """Get the number of events with the given name that were charged so far.
+
+        The number includes the full `count` of every charge, including events beyond the budget that are not billed.
 
         Args:
             event_name: Name of the inspected event.
@@ -197,7 +204,7 @@ class ChargeResult:
     """If true, no more events of this type can be charged within the limit."""
 
     charged_count: int
-    """Total amount of charged events - may be lower than the requested amount."""
+    """Number of the charged events that fit within the remaining budget - may be lower than the requested amount."""
 
     chargeable_within_limit: dict[str, int | None]
     """How many events of each known type can still be charged within the limit."""
@@ -409,14 +416,10 @@ class ChargingManagerImplementation(ChargingManager):
                     chargeable_within_limit=self.compute_chargeable(),
                 )
 
+            # A priced event reaches the charge endpoint with its full count even past the budget. The platform bills
+            # only up to `max_total_charge_usd` and aborts the run once its own counts reach it, so its counts decide
+            # what is billed. The remaining budget limits only the `charged_count` returned to the Actor.
             charged_count = self._compute_charged_count(event_name, count)
-
-            if charged_count == 0:
-                return ChargeResult(
-                    event_charge_limit_reached=True,
-                    charged_count=0,
-                    chargeable_within_limit=self.compute_chargeable(),
-                )
 
             pricing_info = self._pricing_info.get(
                 event_name,
@@ -439,11 +442,11 @@ class ChargingManagerImplementation(ChargingManager):
                 elif event_name in self._pricing_info:
                     await self._client.run(self._actor_run_id).charge(
                         event_name,
-                        count=charged_count,
+                        count=count,
                         idempotency_key=idempotency_key,
                         request_id=request_id,
                     )
-                    logger.debug("Charged %d occurrence(s) of event '%s'.", charged_count, event_name)
+                    logger.debug("Charged %d occurrence(s) of event '%s'.", count, event_name)
                 elif event_name in self._tier_priced_events:
                     logger.warning(
                         "Event '%s' is tier-priced and is not chargeable via the pay-per-event API.", event_name
@@ -451,9 +454,9 @@ class ChargingManagerImplementation(ChargingManager):
                 else:
                     logger.warning("Attempting to charge for an unknown event '%s'", event_name)
 
-            # Count the charge only after the API call succeeds, so a failed call retried under the same key is
-            # counted once.
-            self._charged_event_counts[event_name] = self._charged_event_counts.get(event_name, 0) + charged_count
+            # The local counts mirror the platform's, so they take the full count. Counting only after the API call
+            # succeeds keeps a failed call retried under the same key from being counted twice.
+            self._charged_event_counts[event_name] = self._charged_event_counts.get(event_name, 0) + count
 
             # Remember the key for every charge that was counted, including events the API never receives, such as
             # synthetic and tier-priced ones - those are counted locally and a repeat would count them twice.
@@ -686,17 +689,11 @@ class ChargingManagerImplementation(ChargingManager):
         )
 
     def _compute_charged_count(self, event_name: str, count: int) -> int:
-        """Compute how many of `count` events to charge, given the remaining budget."""
+        """Compute how many of the `count` events are reported as charged within the remaining budget."""
         max_chargeable = self.calculate_max_event_charge_count_within_limit(event_name)
-        if max_chargeable is None or count <= max_chargeable:
+        if max_chargeable is None:
             return count
-
-        # Overcharge by one event, so that the platform detects the exhausted budget and terminates the run. A run
-        # already strictly over budget gets no further charges.
-        if self.calculate_total_charged_amount() <= self._max_total_charge_usd:
-            return max_chargeable + 1
-
-        return 0
+        return min(count, max_chargeable)
 
     @property
     def _charged_event_counts(self) -> dict[str, int]:

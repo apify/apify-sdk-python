@@ -31,6 +31,7 @@ FLOAT_ENV_VARS: list[ActorEnvVars | ApifyEnvVars] = [
 ]
 
 BOOL_ENV_VARS: list[ApifyEnvVars] = [
+    ApifyEnvVars.AUTO_MEMOIZE_CHILD_RUNS,
     ApifyEnvVars.DISABLE_BROWSER_SANDBOX,
     ApifyEnvVars.HEADLESS,
     ApifyEnvVars.IS_AT_HOME,
@@ -211,5 +212,7 @@ async def test_get_env_warns_about_deprecation() -> None:
         with pytest.warns(FutureWarning, match=r'`Actor.get_env\(\)` is deprecated.*`Actor.configuration`') as record:
             Actor.get_env()
 
-    assert len(record) == 1
-    assert record[0].filename == __file__
+    # The garbage collector can emit unrelated warnings, e.g. a `ResourceWarning`, inside the block.
+    future_warnings = [warning for warning in record if warning.category is FutureWarning]
+    assert len(future_warnings) == 1
+    assert future_warnings[0].filename == __file__

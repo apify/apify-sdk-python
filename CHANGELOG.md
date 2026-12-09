@@ -9,12 +9,19 @@ All notable changes to this project will be documented in this file.
 ### 🚀 Features
 
 - Stream the run log in `Actor.call_task` ([#1275](https://github.com/apify/apify-sdk-python/pull/1275)) ([d5f3665](https://github.com/apify/apify-sdk-python/commit/d5f3665bf1521b9e490674cf9b7bc5cfd5a94f85)) by [@vdusek](https://github.com/vdusek)
+- Track every child run in a registry ([#1270](https://github.com/apify/apify-sdk-python/pull/1270)) ([e5436de](https://github.com/apify/apify-sdk-python/commit/e5436de0dab98aaa68ec7f0c3f672323d344a863)) by [@vdusek](https://github.com/vdusek), closes [#1129](https://github.com/apify/apify-sdk-python/issues/1129)
+- Add implicit run names with `auto_memoize_child_runs` ([#1249](https://github.com/apify/apify-sdk-python/pull/1249)) ([f0a4542](https://github.com/apify/apify-sdk-python/commit/f0a4542f054a9abe93b19579e3bfbd2fabc13636)) by [@vdusek](https://github.com/vdusek), closes [#1127](https://github.com/apify/apify-sdk-python/issues/1127)
+- Abort marked child runs when the parent aborts or exits ([#1250](https://github.com/apify/apify-sdk-python/pull/1250)) ([40ec157](https://github.com/apify/apify-sdk-python/commit/40ec15777781721cf1434ef20d12d62c26305567)) by [@vdusek](https://github.com/vdusek), closes [#1128](https://github.com/apify/apify-sdk-python/issues/1128)
+- Add a concurrency limit for child runs ([#1154](https://github.com/apify/apify-sdk-python/pull/1154)) ([bb757ab](https://github.com/apify/apify-sdk-python/commit/bb757ab8ab367433485479dc2778767f69adecf9)) by [@vdusek](https://github.com/vdusek), closes [#1138](https://github.com/apify/apify-sdk-python/issues/1138)
 
 ### 🐛 Bug Fixes
 
 - Log the exact event price in the local charging log ([#1281](https://github.com/apify/apify-sdk-python/pull/1281)) ([06a4e2c](https://github.com/apify/apify-sdk-python/commit/06a4e2c493143ee4cb1f0e95bc01917dab449290)) by [@vdusek](https://github.com/vdusek)
 - Avoid a Scrapy 2.20 deprecation warning in `ApifyScheduler` ([#1293](https://github.com/apify/apify-sdk-python/pull/1293)) ([bd447a0](https://github.com/apify/apify-sdk-python/commit/bd447a02b999e17333bd85513061bc3a69037bda)) by [@vdusek](https://github.com/vdusek), closes [#1289](https://github.com/apify/apify-sdk-python/issues/1289)
 - **scrapy:** Stop stored requests from nesting on each retry ([#1302](https://github.com/apify/apify-sdk-python/pull/1302)) ([baa2a1a](https://github.com/apify/apify-sdk-python/commit/baa2a1a0f52564982f69b96aa673c39ea7c79f73)) by [@B4nan](https://github.com/B4nan)
+- **scrapy:** Log only the unique key of a failed request in scheduler errors ([#1301](https://github.com/apify/apify-sdk-python/pull/1301)) ([e95715e](https://github.com/apify/apify-sdk-python/commit/e95715e5b8f4640aa7a2b0a2e997db9932e6b692)) by [@B4nan](https://github.com/B4nan)
+- Let the platform enforce the pay-per-event charge limit ([#1307](https://github.com/apify/apify-sdk-python/pull/1307)) ([b781787](https://github.com/apify/apify-sdk-python/commit/b781787e9d1d1328fb80553bb302a1c11f4eba6a)) by [@Pijukatel](https://github.com/Pijukatel)
+- Wait for child run starts before reboot, metamorph or exit ([#1272](https://github.com/apify/apify-sdk-python/pull/1272)) ([0fab0d3](https://github.com/apify/apify-sdk-python/commit/0fab0d3c08b89d2c48c4fc5617dde62f47ae891e)) by [@vdusek](https://github.com/vdusek), closes [#1127](https://github.com/apify/apify-sdk-python/issues/1127)
 
 <!-- git-cliff-unreleased-end -->
 
