@@ -328,12 +328,17 @@ async def test_marked_child_run_is_aborted_when_parent_exits(
 
     # One build serves every exit mode, and the parent runs go in parallel.
     expected_parent_statuses = {'exit': 'SUCCEEDED', 'fail': 'FAILED', 'exception': 'FAILED'}
+    # A parent run that fails to finish must not skip the cleanup of the other parent runs.
     run_results = await asyncio.gather(
-        *(run_actor(actor, run_input={'exit_mode': exit_mode}) for exit_mode in expected_parent_statuses)
+        *(run_actor(actor, run_input={'exit_mode': exit_mode}) for exit_mode in expected_parent_statuses),
+        return_exceptions=True,
     )
+    finished_runs = [run_result for run_result in run_results if not isinstance(run_result, BaseException)]
 
     try:
         for exit_mode, run_result in zip(expected_parent_statuses, run_results, strict=True):
+            if isinstance(run_result, BaseException):
+                raise run_result
             expected_parent_status = expected_parent_statuses[exit_mode]
             assert run_result.status == expected_parent_status, f'{exit_mode}: run_result.status={run_result.status}'
 
@@ -358,7 +363,7 @@ async def test_marked_child_run_is_aborted_when_parent_exits(
                 f'{exit_mode}: unmarked_run.status={unmarked_run.status}'
             )
     finally:
-        await asyncio.gather(*(abort_run_and_child_runs(apify_client_async, run.id) for run in run_results))
+        await asyncio.gather(*(abort_run_and_child_runs(apify_client_async, run.id) for run in finished_runs))
 
 
 async def test_child_run_recorded_before_reboot_is_aborted_with_parent(
