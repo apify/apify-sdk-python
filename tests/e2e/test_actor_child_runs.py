@@ -770,6 +770,7 @@ async def test_metamorph_target_inherits_child_runs(
 async def test_child_run_client_iterates_dataset_items_while_child_runs(
     make_actor: MakeActorFunction,
     run_actor: RunActorFunction,
+    apify_client_async: ApifyClientAsync,
 ) -> None:
     """A client from `Actor.child_runs()` yields the dataset items of the child run while the child is still running."""
 
@@ -782,6 +783,9 @@ async def test_child_run_client_iterates_dataset_items_while_child_runs(
                 for index in range(10):
                     await Actor.push_data({'index': index})
                     await asyncio.sleep(2)
+                # The dataset `item_count` lags behind the pushed items, so the child stays active until the parent
+                # has read all of them and aborts it.
+                await asyncio.sleep(300)
                 return
 
             actor_id = Actor.configuration.actor_id or ''
@@ -795,6 +799,9 @@ async def test_child_run_client_iterates_dataset_items_while_child_runs(
                     run = await child_run.get()
                     status_at_first_item = run.status if run else None
                 items.append(item)
+                if len(items) == 10:
+                    break
+            await child_run.abort()
 
             assert items == [{'index': index} for index in range(10)], f'items={items}'
             assert status_at_first_item in {'READY', 'RUNNING'}, f'status_at_first_item={status_at_first_item}'
@@ -802,4 +809,7 @@ async def test_child_run_client_iterates_dataset_items_while_child_runs(
     actor = await make_actor(label='child-run-dataset', main_func=main)
     run_result = await run_actor(actor)
 
-    assert run_result.status == 'SUCCEEDED'
+    try:
+        assert run_result.status == 'SUCCEEDED'
+    finally:
+        await abort_run_and_child_runs(apify_client_async, run_result.id)
