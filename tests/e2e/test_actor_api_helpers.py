@@ -550,7 +550,8 @@ async def test_actor_adds_webhook_and_receives_event(
         assert ac_run_result.status == 'SUCCEEDED'
 
         # The platform dispatches the webhook after the client run finishes, so the wait for its delivery starts here.
-        sa_run_client_run = await sa_run_client.wait_for_finish(wait_duration=timedelta(seconds=300))
+        webhook_wait_secs = 300
+        sa_run_client_run = await sa_run_client.wait_for_finish(wait_duration=timedelta(seconds=webhook_wait_secs))
 
         if sa_run_client_run is None:
             raise AssertionError('Failed to get server actor run after waiting for finish.')
@@ -558,7 +559,9 @@ async def test_actor_adds_webhook_and_receives_event(
         sa_run_result = sa_run_client_run
 
         if sa_run_result.status == 'RUNNING':
-            raise AssertionError('The ad-hoc webhook did not arrive within 300 seconds after the client run finished.')
+            raise AssertionError(
+                f'The ad-hoc webhook did not arrive within {webhook_wait_secs} seconds after the client run finished.'
+            )
 
         assert sa_run_result.status == 'SUCCEEDED'
     finally:
