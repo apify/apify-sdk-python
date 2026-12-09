@@ -5,6 +5,7 @@ import contextlib
 import hashlib
 import json
 import math
+from datetime import timedelta
 from logging import getLogger
 from typing import TYPE_CHECKING, Any, Literal
 from weakref import WeakValueDictionary
@@ -13,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler
 from pydantic.alias_generators import to_camel
 
 from apify_client._resource_clients import RunClientAsync
-from apify_client.errors import ForbiddenError, NotFoundError, UnauthorizedError
+from apify_client.errors import ApifyApiError, ForbiddenError, NotFoundError, UnauthorizedError
 from apify_client.http_clients import StreamedRequestBody
 
 from apify._utils import docs_group
@@ -46,6 +47,12 @@ STARTS_IN_FLIGHT_TIMEOUT_SECS = 10
 STATUS_MAX_AGE_SECS = 10
 """How long an observed active status counts toward the concurrency limit before the run is fetched again."""
 
+_RESOURCE_LIMIT_ERROR_TYPES = frozenset({'actor-memory-limit-exceeded', 'concurrent-runs-limit-exceeded'})
+"""Error types the API rejects a run start with while the account lacks the memory or a run slot for it."""
+
+WAIT_FOR_RESOURCES_COOLDOWN_SECS = 10
+"""Time between two attempts to start a run that the API rejected for lack of account resources."""
+
 _NOT_FOUND_GRACE_SECS = 3
 """How long a recorded run that the API reports as missing is looked up again before it counts as gone."""
 
@@ -53,6 +60,57 @@ _NOT_FOUND_RETRY_INTERVAL_SECS = 0.25
 
 EXCESSIVE_CHILD_RUNS_THRESHOLD = 50
 """Number of records above which the registry logs a warning about its size, once per process."""
+
+
+def resendable_run_input(run_input: Any, *, wait_for_resources: bool | timedelta) -> tuple[Any, bool | timedelta]:
+    """Return the input to send at every attempt to start a run, and the `wait_for_resources` to start it with.
+
+    A streamed input is wrapped once in a `StreamedRequestBody`, which the client rewinds before each attempt. A source
+    that cannot be rewound, such as a generator, is used up by the first attempt, so its start is not retried.
+    """
+    if wait_for_resources is False or not StreamedRequestBody.is_streamable(run_input):
+        return run_input, wait_for_resources
+    body = run_input if isinstance(run_input, StreamedRequestBody) else StreamedRequestBody(run_input)
+    return body, wait_for_resources if body.rewindable else False
+
+
+async def start_untracked_run(start_run: Callable[[], Awaitable[Run]], *, wait_for_resources: bool | timedelta) -> Run:
+    """Start a run that is not recorded, retrying the start while the account lacks the resources for the run.
+
+    The start is retried as in `ChildRunRegistry.find_or_start`, and `start_run` is called again for each attempt.
+    """
+    deadline: float | None = None
+    while True:
+        try:
+            return await start_run()
+        except ApifyApiError as exc:
+            if not _is_resource_rejection(exc, wait_for_resources=wait_for_resources):
+                raise
+            if deadline is None:
+                deadline = _retry_deadline(wait_for_resources=wait_for_resources)
+            delay = _retry_delay(exc, deadline)
+            logger.info('Not enough resources to start a child run, retrying in %.3g s: %s', delay, exc.message)
+        await asyncio.sleep(delay)
+
+
+def _is_resource_rejection(exc: ApifyApiError, *, wait_for_resources: bool | timedelta) -> bool:
+    """Return whether `exc` rejected a start for lack of account resources, and the start is to be retried."""
+    return wait_for_resources is not False and exc.type in _RESOURCE_LIMIT_ERROR_TYPES
+
+
+def _retry_deadline(*, wait_for_resources: bool | timedelta) -> float:
+    """Return the event loop time at which a start rejected just now for lack of account resources stops retrying."""
+    if isinstance(wait_for_resources, timedelta):
+        return asyncio.get_running_loop().time() + wait_for_resources.total_seconds()
+    return math.inf
+
+
+def _retry_delay(exc: ApifyApiError, deadline: float) -> float:
+    """Return the seconds before the next attempt to start a run that `exc` rejected, or raise `exc` past `deadline`."""
+    remaining = deadline - asyncio.get_running_loop().time()
+    if remaining <= 0:
+        raise exc
+    return min(WAIT_FOR_RESOURCES_COOLDOWN_SECS, remaining)
 
 
 def run_key(run_id: str) -> str:
@@ -403,6 +461,8 @@ class ChildRunRegistry:
         self._abort_generation = 0
         """Counts the `reset_abort` calls. An abort that outlives a reset aborts no runs, since the runs it would read
         belong to the next entry of the Actor."""
+        self._resource_waits_stopped = asyncio.Event()
+        """Set once the abort begins or the parent exits, to wake up the starts that wait for account resources."""
         self._warned_excessive_runs = False
         self._starts_in_flight = 0
         """Number of start requests that are sent and whose runs are not recorded yet."""
@@ -429,6 +489,7 @@ class ChildRunRegistry:
         client: ApifyClientAsync,
         start_run: Callable[[], Awaitable[Run]],
         abort_with_parent: bool | None = None,
+        wait_for_resources: bool | timedelta = False,
     ) -> tuple[Run, bool]:
         """Return the run recorded under `key`, or start one when there is none.
 
@@ -443,6 +504,9 @@ class ChildRunRegistry:
             start_run: Starts a new run of the Actor or task.
             abort_with_parent: Whether to abort the run when this Actor run is aborted. `True` and `False` replace
                 the value recorded under `key`, and `None` keeps it. A new run records `None` as `False`.
+            wait_for_resources: Whether to retry starting a new run while the API rejects it for the memory or
+                concurrent-run limit of the account. `True` retries until the run starts, and a `timedelta` stops that
+                long after the first rejection and raises the last error.
 
         Returns:
             The run, and whether it was newly started.
@@ -450,8 +514,8 @@ class ChildRunRegistry:
         Raises:
             ValueError: If the run recorded under `key` was started with a different request.
             RuntimeError: If a new run would start while this Actor is exiting, or if this Actor run is being aborted
-                or is exiting, and `abort_with_parent` is set for a new run, or for a recorded active run that is not
-                marked yet. No run is started or returned.
+                or is exiting, and a new run would have to wait for account resources, or `abort_with_parent` is set
+                for a new run, or for a recorded active run that is not marked yet. No run is started or returned.
         """
         # Errors name the run by the `run_name` the caller passed, not by its key.
         name = run_name_from_key(key) or key
@@ -496,8 +560,7 @@ class ChildRunRegistry:
                     extra={'run_id': record.run_id},
                 )
 
-            async with self._start_in_flight(name, abort_with_parent=bool(abort_with_parent)):
-                run = await start_run()
+            async def record_run(run: Run) -> str:
                 new_record = ChildRunRecord(
                     run_id=run.id,
                     status=run.status,
@@ -505,6 +568,15 @@ class ChildRunRegistry:
                     checksum=checksum,
                 )
                 await self._store(key, new_record)
+                return key
+
+            run, _ = await self._start_with_retries(
+                name,
+                start_run=start_run,
+                record_run=record_run,
+                abort_with_parent=bool(abort_with_parent),
+                wait_for_resources=wait_for_resources,
+            )
             self._clients[key] = client
             return run, True
 
@@ -514,6 +586,7 @@ class ChildRunRegistry:
         client: ApifyClientAsync,
         start_run: Callable[[], Awaitable[Run]],
         abort_with_parent: bool = False,
+        wait_for_resources: bool | timedelta = False,
     ) -> tuple[Run, str]:
         """Start a run without an explicit or implicit run name and record it.
 
@@ -521,23 +594,96 @@ class ChildRunRegistry:
             client: Client the run is started with.
             start_run: Starts the run of the Actor or task.
             abort_with_parent: Whether to abort the run when this Actor run is aborted.
+            wait_for_resources: Whether to retry the start while the API rejects it for the memory or concurrent-run
+                limit of the account, as in `find_or_start`.
 
         Returns:
             The run, and its key in the registry.
 
         Raises:
-            RuntimeError: If this Actor is exiting, or `abort_with_parent` is set and this Actor run is being aborted
-                or is exiting. No run is started.
+            RuntimeError: If this Actor is exiting, or this Actor run is being aborted or is exiting, and
+                `abort_with_parent` is set or the start would have to wait for account resources. No run is started.
         """
         # The lock lets an abort of the child runs wait until the start is recorded.
         async with self._hold(asyncio.Lock(), marks=abort_with_parent):
-            async with self._start_in_flight(None, abort_with_parent=abort_with_parent):
-                run = await start_run()
+
+            async def record_run(run: Run) -> str:
                 key = run_key(run.id)
                 record = ChildRunRecord(run_id=run.id, status=run.status, abort_with_parent=abort_with_parent)
                 await self._store(key, record)
+                return key
+
+            run, key = await self._start_with_retries(
+                None,
+                start_run=start_run,
+                record_run=record_run,
+                abort_with_parent=abort_with_parent,
+                wait_for_resources=wait_for_resources,
+            )
             self._clients[key] = client
             return run, key
+
+    async def _start_with_retries(
+        self,
+        name: str | None,
+        *,
+        start_run: Callable[[], Awaitable[Run]],
+        record_run: Callable[[Run], Awaitable[str]],
+        abort_with_parent: bool,
+        wait_for_resources: bool | timedelta,
+    ) -> tuple[Run, str]:
+        """Start a run and record it, retrying the start while the account lacks the resources for the run.
+
+        Between two attempts, the start is not in flight, so it counts neither toward the concurrency limit nor for
+        the wait before a reboot, metamorph or exit.
+
+        Returns:
+            The run, and its key in the registry.
+        """
+        deadline: float | None = None
+        while True:
+            async with self._start_in_flight(name, abort_with_parent=abort_with_parent):
+                try:
+                    run = await start_run()
+                except ApifyApiError as exc:
+                    if not _is_resource_rejection(exc, wait_for_resources=wait_for_resources):
+                        raise
+                    rejection = exc
+                else:
+                    return run, await record_run(run)
+            if deadline is None:
+                deadline = _retry_deadline(wait_for_resources=wait_for_resources)
+            await self._sleep_before_retry(name, rejection, deadline)
+
+    async def _sleep_before_retry(self, name: str | None, exc: ApifyApiError, deadline: float) -> None:
+        """Wait before the next attempt to start a run that the API rejected for lack of account resources.
+
+        Args:
+            name: Name of the child run for the log and errors, or `None` for a run without a name.
+            exc: The error of the rejected start.
+            deadline: Event loop time at which the retrying stops.
+
+        Raises:
+            ApifyApiError: `exc`, if the deadline passed.
+            RuntimeError: If this Actor run is being aborted or is exiting.
+        """
+        delay = _retry_delay(exc, deadline)
+
+        run_label = 'a child run' if name is None else f'child run "{name}"'
+        if not self._resource_waits_stopped.is_set():
+            logger.info('Not enough resources to start %s, retrying in %.3g s: %s', run_label, delay, exc.message)
+            try:
+                await asyncio.wait_for(self._resource_waits_stopped.wait(), delay)
+            except TimeoutError:
+                return
+
+        self._check_not_closed(name)
+        # The parent is killed soon, and its abort can wait for the lock of this start.
+        subject = 'A child run' if name is None else f'Child run "{name}"'
+        raise RuntimeError(
+            f'{subject} was not started, since this Actor run is being aborted or is exiting, and the account lacks '
+            'the resources for the run.'
+        ) from exc
 
     def child_runs(self, default_client: ApifyClientAsync) -> list[ChildRunClient]:
         """Return a client for every recorded run, in recording order.
@@ -588,6 +734,7 @@ class ChildRunRegistry:
         """
         if self._abort_task is None:
             self._abort_task = asyncio.create_task(self._wait_for_abort_requests(client))
+            self._resource_waits_stopped.set()
             # The calls that wait for the concurrency limit hold the locks that the abort waits for, and give up now.
             self._capacity_changed.set()
         # A caller that is cancelled does not cancel the wait of the others.
@@ -601,6 +748,7 @@ class ChildRunRegistry:
         """
         self._abort_task = None
         self._abort_generation += 1
+        self._resource_waits_stopped.clear()
 
     async def _wait_for_abort_requests(self, default_client: ApifyClientAsync) -> None:
         self._abort_requests_task = asyncio.create_task(self._abort_runs_with_parent(default_client))
@@ -853,10 +1001,11 @@ class ChildRunRegistry:
     def close(self) -> None:
         """Reject every start that is not sent yet, since the parent is exiting."""
         self._is_closed = True
-        # Wake the starts held back by a reboot or metamorph, and the ones waiting for the concurrency limit, so that
-        # they raise.
+        # Wake the starts held back by a reboot or metamorph, and the ones waiting for the concurrency limit or for
+        # account resources, so that they raise.
         self._starts_allowed.set()
         self._capacity_changed.set()
+        self._resource_waits_stopped.set()
 
     async def wait_for_starts_in_flight(self, *, deadline: float | None = None) -> None:
         """Wait until every start request that is already sent has its run recorded.
@@ -903,6 +1052,7 @@ class ChildRunRegistry:
             ValueError: If the stored registry is malformed.
         """
         self._is_closed = False
+        self._resource_waits_stopped.clear()
         self._pause_count = 0
         self._starts_allowed.set()
         async with self._lock:
