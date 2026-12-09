@@ -517,7 +517,7 @@ async def test_actor_adds_webhook_and_receives_event(
             # Keep the run alive for a moment after registering the webhook. Without this, the run finishes
             # just milliseconds later and the platform may process the run-succeeded event before the freshly
             # added ad-hoc webhook has propagated, in which case the webhook never fires and the server Actor
-            # waits until it times out.
+            # waits until the test aborts it.
             await asyncio.sleep(5)
 
     server_actor, client_actor = await asyncio.gather(
@@ -529,38 +529,43 @@ async def test_actor_adds_webhook_and_receives_event(
     # time than the default run timeout.
     server_actor_run = await server_actor.start(run_timeout=timedelta(seconds=1200))
     server_actor_container_url = server_actor_run.container_url
-
-    # Wait for the server Actor's container to start up and bind its HTTP server. The startup time is highly
-    # variable (image pull, container creation), so poll with a growing interval instead of a fixed sleep.
-    server_actor_initialized = await poll_until_condition(
-        lambda: server_actor.last_run().key_value_store().get_record('INITIALIZED'),
-        timeout=300,
-        poll_interval=1,
-        backoff_factor=1.5,
-    )
-    assert server_actor_initialized is not None, 'The server Actor did not initialize in time.'
-
-    ac_run_result = await run_actor(
-        client_actor,
-        run_input={'server_actor_container_url': server_actor_container_url},
-    )
-
-    assert ac_run_result.status == 'SUCCEEDED'
-
-    # The platform dispatches the webhook after the client run finishes, so the wait for its delivery starts here.
     sa_run_client = server_actor.last_run()
-    sa_run_client_run = await sa_run_client.wait_for_finish(wait_duration=timedelta(seconds=300))
 
-    if sa_run_client_run is None:
-        raise AssertionError('Failed to get server actor run after waiting for finish.')
+    try:
+        # Wait for the server Actor's container to start up and bind its HTTP server. The startup time is highly
+        # variable (image pull, container creation), so poll with a growing interval instead of a fixed sleep.
+        server_actor_initialized = await poll_until_condition(
+            lambda: server_actor.last_run().key_value_store().get_record('INITIALIZED'),
+            timeout=300,
+            poll_interval=1,
+            backoff_factor=1.5,
+        )
+        assert server_actor_initialized is not None, 'The server Actor did not initialize in time.'
 
-    sa_run_result = sa_run_client_run
+        ac_run_result = await run_actor(
+            client_actor,
+            run_input={'server_actor_container_url': server_actor_container_url},
+        )
 
-    if sa_run_result.status == 'RUNNING':
-        await sa_run_client.abort()
-        raise AssertionError('The ad-hoc webhook did not arrive within 300 seconds after the client run finished.')
+        assert ac_run_result.status == 'SUCCEEDED'
 
-    assert sa_run_result.status == 'SUCCEEDED'
+        # The platform dispatches the webhook after the client run finishes, so the wait for its delivery starts here.
+        sa_run_client_run = await sa_run_client.wait_for_finish(wait_duration=timedelta(seconds=300))
+
+        if sa_run_client_run is None:
+            raise AssertionError('Failed to get server actor run after waiting for finish.')
+
+        sa_run_result = sa_run_client_run
+
+        if sa_run_result.status == 'RUNNING':
+            raise AssertionError('The ad-hoc webhook did not arrive within 300 seconds after the client run finished.')
+
+        assert sa_run_result.status == 'SUCCEEDED'
+    finally:
+        # Abort the server run if the test fails before the webhook arrives, so that it does not run until its timeout.
+        server_run = await sa_run_client.get()
+        if server_run is not None and server_run.status in ('READY', 'RUNNING'):
+            await sa_run_client.abort()
 
     webhook_body_record = await server_actor.last_run().key_value_store().get_record('WEBHOOK_BODY')
     assert webhook_body_record is not None
