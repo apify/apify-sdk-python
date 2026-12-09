@@ -1988,7 +1988,7 @@ class _ActorType:
     async def reboot(
         self,
         *,
-        event_listeners_timeout: timedelta | None = EVENT_LISTENERS_TIMEOUT,
+        event_listeners_timeout: timedelta | None = timedelta(seconds=30),
         custom_after_sleep: timedelta | None = None,
     ) -> None:
         """Internally reboot this Actor.

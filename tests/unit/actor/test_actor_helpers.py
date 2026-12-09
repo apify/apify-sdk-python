@@ -860,6 +860,41 @@ async def test_reboot_proceeds_when_event_listener_exceeds_timeout(
     assert len(apify_client_async_patcher.calls['run']['reboot']) == 1
 
 
+async def test_reboot_waits_for_slow_persist_state_listener(
+    apify_client_async_patcher: ApifyClientAsyncPatcher,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Test that a `PERSIST_STATE` listener that takes 10 seconds finishes before the reboot request."""
+    reboot_mock = AsyncMock()
+    apify_client_async_patcher.patch('run', 'reboot', replacement_method=reboot_mock)
+
+    loop = asyncio.get_running_loop()
+    real_time = loop.time
+    clock_offset = 0.0
+    monkeypatch.setattr(loop, 'time', lambda: real_time() + clock_offset)
+
+    persisted = Mock()
+
+    async def slow_persist_state_listener(*_args: object) -> None:
+        nonlocal clock_offset
+        # A slow key-value store write: the loop clock moves 10 seconds before the write completes.
+        clock_offset += 10
+        await asyncio.sleep(0.01)
+        persisted()
+
+    async with Actor:
+        Actor.configuration.is_at_home = True
+        Actor.configuration.actor_run_id = 'some-run-id'
+
+        listeners_map = Actor.event_manager._listeners_to_wrappers
+        listeners_map[Event.PERSIST_STATE] = {slow_persist_state_listener: [slow_persist_state_listener]}
+
+        reboot_mock.side_effect = lambda *_args, **_kwargs: persisted.assert_called_once()
+        await Actor.reboot(custom_after_sleep=timedelta(0))
+
+    reboot_mock.assert_awaited_once()
+
+
 async def test_metamorph_with_zero_custom_after_sleep_does_not_sleep(
     apify_client_async_patcher: ApifyClientAsyncPatcher,
 ) -> None:
