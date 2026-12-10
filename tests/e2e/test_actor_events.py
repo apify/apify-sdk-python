@@ -331,3 +331,101 @@ async def test_external_events_are_received_over_websocket(
     assert log is not None
     for event_text in event_texts:
         assert f'Received external event: {event_text}' in log
+
+
+async def test_parent_and_child_run_exchange_external_events(
+    make_actor: MakeActorFunction,
+    run_actor: RunActorFunction,
+    apify_client_async: ApifyClientAsync,
+) -> None:
+    """A parent run sends external events to the child run it started and receives the child's answers."""
+
+    async def main() -> None:
+        from typing import Any
+
+        import websockets.exceptions
+
+        from apify.events import ExternalEventClient
+
+        async def run_child() -> None:
+            finished = asyncio.Event()
+
+            async def process_task(number: int) -> None:
+                print(f'Child received task: {number}', flush=True)
+                result = {
+                    'number': number,
+                    'squared': number * number,
+                    'child_run_id': Actor.configuration.actor_run_id,
+                }
+                Actor.external_event_listener.emit('result', result)
+
+            async def finish(_data: Any) -> None:
+                print('Child received finish', flush=True)
+                finished.set()
+
+            Actor.on('task', process_task)
+            Actor.on('finish', finish)
+            await asyncio.wait_for(finished.wait(), timeout=300)
+
+        async def connect_to_child(child_run_id: str) -> ExternalEventClient:
+            # The child's container takes a while to start, and only then it stores the token and opens the port.
+            for _ in range(60):
+                try:
+                    client = await ExternalEventClient.for_run(child_run_id, apify_client=Actor.apify_client)
+                    await client.connect()
+                except (RuntimeError, OSError, websockets.exceptions.WebSocketException) as exc:
+                    Actor.log.info(f'The child run is not ready for external events yet: {exc}')
+                    await asyncio.sleep(5)
+                else:
+                    return client
+
+            raise RuntimeError('The child run did not start its external event listener in time.')
+
+        async with Actor:
+            actor_input = (await Actor.get_input()) or {}
+            if actor_input.get('is_child') is True:
+                await run_child()
+                return
+
+            actor_id = Actor.configuration.actor_id or ''
+            child_run = await Actor.start(actor_id=actor_id, run_input={'is_child': True})
+            client = await connect_to_child(child_run.id)
+            results = []
+
+            async with client:
+                for number in [2, 3, 4]:
+                    await client.send('task', number)
+                    result = await client.receive()
+                    print(f'Parent received {result.name}: {result.data}', flush=True)
+                    results.append(result.data)
+
+                await client.send('finish')
+
+            await Actor.push_data({'child_run_id': child_run.id, 'results': results})
+            finished_child_run = await Actor.apify_client.run(child_run.id).wait_for_finish()
+            assert finished_child_run is not None, 'finished_child_run is None'
+            assert finished_child_run.status == 'SUCCEEDED', f'child run status={finished_child_run.status}'
+
+    actor = await make_actor(label='actor-external-events-child', main_func=main)
+    parent_run = await run_actor(actor)
+
+    assert parent_run.status == 'SUCCEEDED'
+
+    dataset_items_page = await apify_client_async.dataset(parent_run.default_dataset_id).list_items()
+    assert len(dataset_items_page.items) == 1
+    child_run_id = dataset_items_page.items[0]['child_run_id']
+    assert child_run_id != parent_run.id
+
+    # What the parent received from the child.
+    assert dataset_items_page.items[0]['results'] == [
+        {'number': 2, 'squared': 4, 'child_run_id': child_run_id},
+        {'number': 3, 'squared': 9, 'child_run_id': child_run_id},
+        {'number': 4, 'squared': 16, 'child_run_id': child_run_id},
+    ]
+
+    # What the child received from the parent.
+    child_log = await apify_client_async.run(child_run_id).log().get()
+    assert child_log is not None
+    for number in [2, 3, 4]:
+        assert f'Child received task: {number}' in child_log
+    assert 'Child received finish' in child_log
