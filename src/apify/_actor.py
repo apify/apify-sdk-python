@@ -97,7 +97,8 @@ MainReturnType = TypeVar('MainReturnType')
 _ensure_context = ensure_context('_active')
 
 
-# Python deduplicates warnings per calling line, so the cache keeps it to a single warning per process.
+# Python deduplicates warnings per calling line, so the cache on each helper below keeps its warning to a single one per
+# process.
 @cache
 def _warn_child_runs_experimental() -> None:
     warnings.warn(
@@ -110,11 +111,34 @@ def _warn_child_runs_experimental() -> None:
     )
 
 
+@cache
 def _warn_max_items_deprecated() -> None:
     warnings.warn(
         '`max_items` is deprecated and will be removed in version 5.0.0. It works only with legacy pay-per-result '
         'Actors. Use `max_total_charge_usd` instead.',
         FutureWarning,
+        # This helper, the SDK method, and its `ensure_context` wrapper sit between the warning and the caller.
+        stacklevel=4,
+    )
+
+
+@cache
+def _warn_get_env_deprecated() -> None:
+    warnings.warn(
+        '`Actor.get_env()` is deprecated and will be removed in version 5.0.0. Read `Actor.configuration` '
+        'instead, or `os.environ` for variables it does not expose.',
+        FutureWarning,
+        # This helper, the SDK method, and its `ensure_context` wrapper sit between the warning and the caller.
+        stacklevel=4,
+    )
+
+
+@cache
+def _warn_webhook_idempotency_key_deprecated() -> None:
+    warnings.warn(
+        'Passing `idempotency_key` to `Actor.add_webhook()` is deprecated and will be removed in version '
+        '5.0.0. Set it on the `Webhook` instance instead.',
+        DeprecationWarning,
         # This helper, the SDK method, and its `ensure_context` wrapper sit between the warning and the caller.
         stacklevel=4,
     )
@@ -1161,13 +1185,7 @@ class _ActorType:
         [Actor documentation](https://docs.apify.com/actors/development/environment-variables). If some variables
         are not defined or are invalid, the corresponding value in the resulting dictionary will be None.
         """
-        warnings.warn(
-            '`Actor.get_env()` is deprecated and will be removed in version 5.0.0. Read `Actor.configuration` '
-            'instead, or `os.environ` for variables it does not expose.',
-            FutureWarning,
-            # The `ensure_context` wrapper sits between this method and the caller.
-            stacklevel=3,
-        )
+        _warn_get_env_deprecated()
 
         config = dict[str, Any]()
         for field_name, field in Configuration.model_fields.items():
@@ -2104,13 +2122,7 @@ class _ActorType:
                 Will be removed in version 5.0.0.
         """
         if idempotency_key is not None:
-            warnings.warn(
-                'Passing `idempotency_key` to `Actor.add_webhook()` is deprecated and will be removed in version '
-                '5.0.0. Set it on the `Webhook` instance instead.',
-                DeprecationWarning,
-                # The `ensure_context` wrapper sits between this method and the caller.
-                stacklevel=3,
-            )
+            _warn_webhook_idempotency_key_deprecated()
 
         if not self.is_at_home():
             self.log.warning('Actor.add_webhook() is only supported when running on the Apify platform.')

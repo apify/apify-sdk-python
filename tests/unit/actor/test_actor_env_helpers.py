@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import random
 import string
+import warnings
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
@@ -216,3 +217,14 @@ async def test_get_env_warns_about_deprecation() -> None:
     future_warnings = [warning for warning in record if warning.category is FutureWarning]
     assert len(future_warnings) == 1
     assert future_warnings[0].filename == __file__
+
+
+async def test_get_env_warns_about_deprecation_once() -> None:
+    """Calling `Actor.get_env()` again, also from a different line, emits no second deprecation warning."""
+    async with Actor:
+        with pytest.warns(FutureWarning, match=r'`Actor.get_env\(\)` is deprecated'):
+            Actor.get_env()
+
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', FutureWarning)
+            Actor.get_env()
