@@ -1,16 +1,12 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from datetime import timedelta
 from typing import TYPE_CHECKING
-from urllib.parse import urlsplit
-
-import websockets.asyncio.client
 
 from .._utils import poll_until_condition
 from apify import Actor
-from apify.events import ExternalEventListener
+from apify.events import ExternalEventClient, ExternalEventMessage
 
 if TYPE_CHECKING:
     from apify_client import ApifyClientAsync
@@ -264,13 +260,14 @@ async def test_external_events_are_received_over_websocket(
     make_actor: MakeActorFunction,
     apify_client_async: ApifyClientAsync,
 ) -> None:
-    """Custom events sent to the public URL of a run reach the listeners registered with `Actor.on`."""
+    """Custom events sent to a run by `ExternalEventClient` reach its `Actor.on` listeners, and it can answer them."""
 
     async def main() -> None:
         from typing import Any
 
         async def print_event(data: Any) -> None:
             print(f'Received external event: {data}', flush=True)
+            Actor.external_event_listener.emit('echo', data)
 
         async with Actor:
             Actor.on('message', print_event)
@@ -295,24 +292,16 @@ async def test_external_events_are_received_over_websocket(
     assert log is not None
     assert 'Waiting for external events' in log, f'The run did not start waiting in time:\n{log}'
 
-    token_record = await run_client.key_value_store().get_record('APIFY_EXTERNAL_EVENTS_TOKEN')
-    assert token_record is not None, 'The run did not store the token for the senders of external events.'
-    token = token_record['value']
-
-    started_run = await run_client.get()
-    assert started_run is not None
-    assert started_run.container_url is not None
-    container_host = urlsplit(str(started_run.container_url)).netloc
-    events_url = f'wss://{container_host}{ExternalEventListener.PATH}'
-
     event_texts = ['first custom event', 'second custom event', 'third custom event']
-    headers = {'Authorization': f'Bearer {token}'}
+    echoed_events = list[ExternalEventMessage]()
 
-    async with websockets.asyncio.client.connect(events_url, additional_headers=headers) as websocket:
+    async with await ExternalEventClient.for_run(run.id, apify_client=apify_client_async) as client:
         for event_text in event_texts:
-            await websocket.send(json.dumps({'name': 'message', 'data': event_text}))
-            response = json.loads(await websocket.recv())
-            assert response == {'accepted': True}
+            await client.send('message', event_text)
+            echoed_events.append(await client.receive())
+
+    assert [event.name for event in echoed_events] == ['echo', 'echo', 'echo']
+    assert [event.data for event in echoed_events] == event_texts
 
     await run_client.abort()
     run_result = await run_client.wait_for_finish(wait_duration=timedelta(seconds=600))

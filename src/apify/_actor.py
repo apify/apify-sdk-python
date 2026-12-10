@@ -63,6 +63,7 @@ from apify._proxy_configuration import ProxyConfiguration
 from apify._utils import docs_group, docs_name, ensure_context, get_system_info, is_running_in_ipython
 from apify._webhook import to_client_representations
 from apify.events import ApifyEventManager, EventManager, ExternalEventListener, LocalEventManager
+from apify.events._external_event_listener import EXTERNAL_EVENTS_TOKEN_KEY
 from apify.log import _configure_logging, logger
 from apify.storage_clients import ApifyStorageClient, SmartApifyStorageClient
 from apify.storage_clients._file_system import ApifyFileSystemStorageClient
@@ -162,9 +163,6 @@ class _ActorType:
     """
 
     _ACTOR_STATE_KEY = 'APIFY_GLOBAL_STATE'
-
-    _EXTERNAL_EVENTS_TOKEN_KEY = 'APIFY_EXTERNAL_EVENTS_TOKEN'
-    """Key of the default key-value store record with the token a sender of external events has to present."""
 
     def __init__(
         self,
@@ -627,7 +625,7 @@ class _ActorType:
         `await Actor.external_event_listener.start()`. An Actor that does neither runs no server.
 
         A sender has to present a token, which is generated for the run and stored in its default key-value store
-        under the `APIFY_EXTERNAL_EVENTS_TOKEN` key. See `ExternalEventListener` for the protocol.
+        under the `APIFY_EXTERNAL_EVENTS_TOKEN` key. Outside of the Actor, `ExternalEventClient` sends the events.
 
         The external event listener is experimental, so its behavior and interface may change in future versions.
         """
@@ -643,12 +641,12 @@ class _ActorType:
         store = await self.open_key_value_store()
 
         # A later process of the same run (e.g. after a migration) keeps the token the senders already have.
-        stored_token = await store.get_value(self._EXTERNAL_EVENTS_TOKEN_KEY)
+        stored_token = await store.get_value(EXTERNAL_EVENTS_TOKEN_KEY)
         if isinstance(stored_token, str) and stored_token:
             return stored_token
 
         token = secrets.token_urlsafe(32)
-        await store.set_value(self._EXTERNAL_EVENTS_TOKEN_KEY, token)
+        await store.set_value(EXTERNAL_EVENTS_TOKEN_KEY, token)
         return token
 
     @cached_property

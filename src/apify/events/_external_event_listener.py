@@ -34,9 +34,13 @@ logger = getLogger(__name__)
 _RESERVED_EVENT_NAMES = frozenset(event.value for event in Event)
 """Names of the platform and framework events, which only the event manager emits."""
 
+EXTERNAL_EVENTS_TOKEN_KEY = 'APIFY_EXTERNAL_EVENTS_TOKEN'
+"""Key of the default key-value store record in which an Actor keeps the token of its external event listener."""
 
+
+@docs_group('Events')
 class ExternalEventMessage(BaseModel):
-    """A message with one external event, as sent over the websocket."""
+    """A message with one external event, as sent over the websocket in either direction."""
 
     name: str
     """The event name."""
@@ -58,7 +62,8 @@ class ExternalEventListener:
     ```
 
     The server answers each message with `{"accepted": true}`, or with `{"accepted": false, "error": "..."}` when
-    the message is malformed or no listener is registered for the event.
+    the message is malformed or no listener is registered for the event. Events the Actor emits with `emit` are sent
+    to all connected senders as messages of the same shape. `ExternalEventClient` implements the sender's side.
 
     The server starts on the first `on` call, or explicitly with `start` or by entering the listener as an async
     context manager. It occupies the Actor's web server port, so it can't be combined with another server on it.
@@ -164,6 +169,25 @@ class ExternalEventListener:
 
         with contextlib.suppress(ValueError):
             self._listeners[event_name].remove(listener)
+
+    def emit(self, event_name: str, data: Any = None) -> None:
+        """Send an event to all the currently connected clients. With no client connected, the event is lost.
+
+        Args:
+            event_name: The name of the event.
+            data: The event payload, any JSON-serializable value.
+
+        Raises:
+            ValueError: If the name belongs to a platform event.
+        """
+        if isinstance(event_name, Event) or event_name in _RESERVED_EVENT_NAMES:
+            raise ValueError(f'"{event_name}" is a platform event, so it cannot be used as an external event name.')
+
+        if self._server is None:
+            return
+
+        message = json.dumps({'name': event_name, 'data': data})
+        websockets.asyncio.server.broadcast(self._server.connections, message)
 
     async def start(self) -> None:
         """Start the websocket server, unless it runs already.

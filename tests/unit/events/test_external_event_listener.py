@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 import websockets.asyncio.client
@@ -11,7 +11,7 @@ import websockets.exceptions
 
 from apify import Actor, Configuration, Event
 from apify._consts import ActorEnvVars
-from apify.events import ExternalEventListener
+from apify.events import ExternalEventClient, ExternalEventListener, ExternalEventMessage
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
@@ -196,3 +196,97 @@ async def test_actor_on_with_custom_event_name_receives_external_events(monkeypa
     assert response == {'accepted': True}
     pause_listener.assert_awaited_once_with(5)
     assert not external_event_listener.is_started
+
+
+@pytest.fixture
+async def client(listener: ExternalEventListener) -> AsyncGenerator[ExternalEventClient]:
+    """An external event client connected to the started listener."""
+    await listener.start()
+    url = f'ws://127.0.0.1:{listener.port}{ExternalEventListener.PATH}'
+
+    async with ExternalEventClient(url, token=TOKEN) as client:
+        yield client
+
+
+async def test_client_sends_events(listener: ExternalEventListener, client: ExternalEventClient) -> None:
+    """Events sent by the client reach the listeners in the Actor."""
+    pause_listener = AsyncMock()
+    listener.on('pause', pause_listener)
+
+    await client.send('pause', {'reason': 'rate limited'})
+    await client.send('pause')
+    await listener.wait_for_all_listeners_to_complete()
+
+    assert pause_listener.await_args_list == [call({'reason': 'rate limited'}), call(None)]
+
+
+async def test_client_send_raises_when_event_is_refused(client: ExternalEventClient) -> None:
+    """Sending an event the Actor has no listener for raises an error with the reason."""
+    with pytest.raises(RuntimeError, match='No listener is registered'):
+        await client.send('unknown')
+
+
+async def test_client_receives_emitted_events(listener: ExternalEventListener, client: ExternalEventClient) -> None:
+    """Events emitted by the Actor are received by the connected client, apart from the answers to its own events."""
+    listener.on('pause', AsyncMock())
+
+    listener.emit('progress', {'done': 1})
+    await client.send('pause')
+    listener.emit('progress', {'done': 2})
+
+    assert await client.receive() == ExternalEventMessage(name='progress', data={'done': 1})
+    assert await client.receive() == ExternalEventMessage(name='progress', data={'done': 2})
+
+
+async def test_client_iteration_ends_when_listener_stops(
+    listener: ExternalEventListener,
+    client: ExternalEventClient,
+) -> None:
+    """Iterating over the client yields the received events and ends once the Actor closes the connection."""
+    listener.emit('progress', 1)
+    # Wait for the event to arrive, so that the stopped listener does not close the connection before it.
+    first_event = await client.receive()
+    await listener.stop()
+
+    remaining_events = [event async for event in client]
+
+    assert first_event.data == 1
+    assert remaining_events == []
+    with pytest.raises(ConnectionError):
+        await client.send('pause')
+
+
+def test_emit_refuses_platform_event_name() -> None:
+    """A platform event name cannot be emitted as an external event."""
+    listener = ExternalEventListener(configuration=Configuration(), token=TOKEN)
+
+    with pytest.raises(ValueError, match='platform event'):
+        listener.emit(Event.MIGRATING.value)
+
+
+async def test_client_for_run_uses_container_url_and_stored_token() -> None:
+    """`for_run` builds the websocket URL from the run's container URL and reads the token from its default KVS."""
+    run_client = Mock()
+    run_client.get = AsyncMock(return_value=Mock(container_url='https://abc123.runs.apify.net'))
+    run_client.key_value_store.return_value.get_record = AsyncMock(return_value={'value': TOKEN})
+    apify_client = Mock()
+    apify_client.run.return_value = run_client
+
+    client = await ExternalEventClient.for_run('run-id', apify_client=apify_client)
+
+    apify_client.run.assert_called_once_with('run-id')
+    run_client.key_value_store.return_value.get_record.assert_awaited_once_with('APIFY_EXTERNAL_EVENTS_TOKEN')
+    assert client._url == 'wss://abc123.runs.apify.net/events'
+    assert client._token == TOKEN
+
+
+async def test_client_for_run_raises_without_stored_token() -> None:
+    """`for_run` fails for a run that has not started its external event listener."""
+    run_client = Mock()
+    run_client.get = AsyncMock(return_value=Mock(container_url='https://abc123.runs.apify.net'))
+    run_client.key_value_store.return_value.get_record = AsyncMock(return_value=None)
+    apify_client = Mock()
+    apify_client.run.return_value = run_client
+
+    with pytest.raises(RuntimeError, match='has not started its external event listener'):
+        await ExternalEventClient.for_run('run-id', apify_client=apify_client)
