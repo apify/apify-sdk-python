@@ -170,6 +170,9 @@ class ChildRunRecord(BaseModel):
     """Timestamp of the last message of the run's log that this Actor run redirected to its own log, `None` if it
     redirected none."""
 
+    log_redirect_finished: bool = False
+    """Whether this Actor run redirected the log of the run up to its end, after the run finished."""
+
     @model_serializer(mode='wrap')
     def _serialize(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # Only the missing known optional fields are left out. Unknown fields are kept as they are, also when they
@@ -181,6 +184,9 @@ class ChildRunRecord(BaseModel):
             # The key is the alias only when the record is dumped by alias.
             data.pop('lastRedirectedLogAt', None)
             data.pop('last_redirected_log_at', None)
+        if not self.log_redirect_finished:
+            data.pop('logRedirectFinished', None)
+            data.pop('log_redirect_finished', None)
         return data
 
 
@@ -752,21 +758,39 @@ class ChildRunRegistry:
             return None
         return record.last_redirected_log_at
 
-    async def record_redirected_log(self, key: str, run_id: str, redirected_at: datetime | None) -> None:
-        """Record the timestamp of the last log message redirected from the run recorded under `key`.
+    def is_log_redirect_finished(self, key: str, run_id: str) -> bool:
+        """Return whether the log of the run recorded under `key` was redirected up to its end.
+
+        Args:
+            key: Key of the child run.
+            run_id: ID of the run. `False` is returned unless it is the run under `key`.
+        """
+        record = self._get_records().get(key)
+        return record is not None and record.run_id == run_id and record.log_redirect_finished
+
+    async def record_redirected_log(
+        self, key: str, run_id: str, redirected_at: datetime | None, *, finished: bool = False
+    ) -> None:
+        """Record how far the log of the run recorded under `key` was redirected.
 
         Args:
             key: Key of the child run.
             run_id: ID of the run. Nothing is recorded unless it is the run under `key`.
-            redirected_at: Timestamp of the last redirected message. Nothing is recorded for `None`, or for a
-                timestamp that is not later than the recorded one.
+            redirected_at: Timestamp of the last redirected message. `None`, or a timestamp that is not later than the
+                recorded one, keeps the recorded one.
+            finished: Whether the log was redirected up to its end, after the run finished.
         """
         record = self._get_records().get(key)
-        if record is None or record.run_id != run_id or redirected_at is None:
+        if record is None or record.run_id != run_id:
             return
-        if record.last_redirected_log_at is not None and redirected_at <= record.last_redirected_log_at:
-            return
-        await self._store(key, record.model_copy(update={'last_redirected_log_at': redirected_at}))
+        update: dict[str, Any] = {}
+        recorded_at = record.last_redirected_log_at
+        if redirected_at is not None and (recorded_at is None or redirected_at > recorded_at):
+            update['last_redirected_log_at'] = redirected_at
+        if finished and not record.log_redirect_finished:
+            update['log_redirect_finished'] = True
+        if update:
+            await self._store(key, record.model_copy(update=update))
 
     async def abort_runs_with_parent(self, client: ApifyClientAsync) -> None:
         """Abort every run marked `abort_with_parent`, and refuse to start any more of them.

@@ -127,3 +127,68 @@ async def test_named_child_run_is_aborted_with_parent(
     child_run = await apify_client_async.run(child_run_id).wait_for_finish(wait_duration=timedelta(seconds=120))
     assert child_run is not None
     assert child_run.status == 'ABORTED'
+
+
+async def test_child_run_log_redirect_continues_after_resurrection(
+    make_actor: MakeActorFunction,
+    apify_client_async: ApifyClientAsync,
+) -> None:
+    """A resurrected parent redirects each log line of its child run exactly once, also the ones it was not up for."""
+    line_count = 10
+
+    async def main() -> None:
+        import contextlib
+
+        from apify import Event
+
+        async with Actor:
+            actor_input = (await Actor.get_input()) or {}
+            if actor_input.get('is_child') is True:
+                for number in range(1, 11):
+                    Actor.log.info(f'child-line-{number:02d}')
+                    await asyncio.sleep(1)
+                return
+
+            actor_id = Actor.configuration.actor_id or ''
+            call = asyncio.create_task(Actor.call(actor_id=actor_id, run_input={'is_child': True}, run_name='child'))
+
+            def stop_call(_: object) -> None:
+                call.cancel()
+
+            # The platform kills a gracefully aborted run only after 30 s, so the parent stops on its own.
+            Actor.on(Event.ABORTING, stop_call)
+            with contextlib.suppress(asyncio.CancelledError):
+                await call
+
+    actor = await make_actor(label='child-run-log-resurrect', main_func=main)
+    parent_run = await actor.start()
+    parent_run_client = apify_client_async.run(parent_run.id)
+
+    # Wait for the parent to redirect the first log line of the child run.
+    for _ in range(120):
+        parent_log = await parent_run_client.log().get() or ''
+        if 'child-line-' in parent_log:
+            break
+        await asyncio.sleep(0.5)
+    else:
+        raise AssertionError('The parent run did not redirect the log of the child run in time.')
+
+    await parent_run_client.abort(gracefully=True)
+    aborted_run = await parent_run_client.wait_for_finish(wait_duration=timedelta(seconds=60))
+    assert aborted_run is not None
+    assert aborted_run.status == 'ABORTED'
+    log_before_resurrection = await parent_run_client.log().get() or ''
+
+    # The child run goes on, and nothing redirects its log.
+    await asyncio.sleep(5)
+
+    await parent_run_client.resurrect()
+    resurrected_run = await parent_run_client.wait_for_finish(wait_duration=timedelta(seconds=300))
+    assert resurrected_run is not None
+    assert resurrected_run.status == 'SUCCEEDED'
+
+    parent_log = await parent_run_client.log().get() or ''
+    line_counts = {number: parent_log.count(f'child-line-{number:02d}') for number in range(1, line_count + 1)}
+    assert line_counts == dict.fromkeys(range(1, line_count + 1), 1), parent_log
+    # The parent was aborted before the child run logged its last line.
+    assert f'child-line-{line_count:02d}' not in log_before_resurrection

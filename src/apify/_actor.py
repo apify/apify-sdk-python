@@ -94,6 +94,9 @@ if TYPE_CHECKING:
 
 MainReturnType = TypeVar('MainReturnType')
 
+_FINISHED_RUN_LOG_TIMEOUT = timedelta(seconds=30)
+"""How long the redirect of the log of an already finished child run takes at most."""
+
 _ensure_context = ensure_context('_active')
 
 
@@ -1461,7 +1464,8 @@ class _ActorType:
                 will redirect logs to the provided logger. The timestamp of the last redirected log message is recorded
                 with the run in the child run registry, and a later call that returns the recorded run, e.g. after
                 a migration, continues the redirect 1 ms after it. A recorded run whose log was not redirected yet gets
-                its whole log redirected.
+                its whole log redirected. That also holds for a recorded run that is already finished, unless its log
+                was redirected up to its end.
             run_name: Optional name of the child run, unique within this Actor run. Every child run is recorded in the
                 child run registry, and a later call with the same name returns the run recorded under it, also after a
                 migration, reboot or resurrection of this Actor. The recorded run is returned in whatever status it is
@@ -1645,6 +1649,8 @@ class _ActorType:
         logger: logging.Logger | Literal['default'] | None,
     ) -> Run | None:
         if run.status in TERMINAL_RUN_STATUSES:
+            if key is not None:
+                await self._redirect_finished_run_log(key, run_client, logger=logger)
             return run
 
         finished_run = await self._wait_for_run(key, run_client, wait=wait, logger=logger)
@@ -1666,6 +1672,46 @@ class _ActorType:
             return None
         # Log timestamps have millisecond precision, and `since` includes the messages logged at that time.
         return last_redirected_at + timedelta(milliseconds=1)
+
+    async def _redirect_finished_run_log(
+        self,
+        key: str,
+        run_client: RunClientAsync,
+        *,
+        logger: logging.Logger | Literal['default'] | None,
+    ) -> None:
+        """Redirect to `logger` the part of the log of a finished recorded run that was not redirected yet.
+
+        A run can finish while no process of this Actor run redirects its log, e.g. between an abort of this Actor run
+        and its resurrection.
+        """
+        run_id = run_client.resource_id
+        if not logger or run_id is None or run_id in self._runs_with_redirected_log:
+            return
+        if self._child_run_registry.is_log_redirect_finished(key, run_id):
+            return
+
+        self._runs_with_redirected_log.add(run_id)
+        try:
+            to_logger = None if logger == 'default' else logger
+            since = self._redirect_log_since(key, run_id)
+            try:
+                streamed_log = await run_client.get_streamed_log(to_logger=to_logger, since=since)
+            except Exception:
+                self.log.warning('Failed to redirect the log of the run', exc_info=True, extra={'run_id': run_id})
+                return
+
+            # The log stream of a finished run ends once it delivered the whole log.
+            streaming_task = streamed_log.start()
+            try:
+                done, _ = await asyncio.wait({streaming_task}, timeout=_FINISHED_RUN_LOG_TIMEOUT.total_seconds())
+            finally:
+                await streamed_log.stop()
+            await self._child_run_registry.record_redirected_log(
+                key, run_id, streamed_log.last_redirected_at, finished=bool(done)
+            )
+        finally:
+            self._runs_with_redirected_log.discard(run_id)
 
     async def _wait_for_run(
         self,
@@ -1702,15 +1748,22 @@ class _ActorType:
                 )
                 return await run_client.wait_for_finish(wait_duration=wait)
 
+            is_run_finished = False
+
             async def record_redirected_log(_: EventPersistStateData | None = None) -> None:
                 if key is not None:
-                    await self._child_run_registry.record_redirected_log(key, run_id, streamed_log.last_redirected_at)
+                    await self._child_run_registry.record_redirected_log(
+                        key, run_id, streamed_log.last_redirected_at, finished=is_run_finished
+                    )
 
             # The event is also emitted before a migration and a reboot, after which the redirect cannot record.
             self.event_manager.on(event=Event.PERSIST_STATE, listener=record_redirected_log)
             try:
                 async with status_redirector, streamed_log:
-                    return await run_client.wait_for_finish(wait_duration=wait)
+                    finished_run = await run_client.wait_for_finish(wait_duration=wait)
+                # The log is redirected up to its end only once the redirect of a finished run stopped.
+                is_run_finished = finished_run is not None and finished_run.status in TERMINAL_RUN_STATUSES
+                return finished_run
             finally:
                 self.event_manager.off(event=Event.PERSIST_STATE, listener=record_redirected_log)
                 await record_redirected_log()
@@ -1883,7 +1936,8 @@ class _ActorType:
                 the run finishes or `wait` runs out, since the redirect waits that long for the last status message
                 of the run. The timestamp of the last redirected log message is recorded with the run in the child run
                 registry, and a later call that returns the recorded run, e.g. after a migration, continues the redirect
-                1 ms after it. A recorded run whose log was not redirected yet gets its whole log redirected.
+                1 ms after it. A recorded run whose log was not redirected yet gets its whole log redirected. That
+                also holds for a recorded run that is already finished, unless its log was redirected up to its end.
             run_name: Optional name of the child run, unique within this Actor run. Every child run is recorded in the
                 child run registry, and a later call with the same name returns the run recorded under it, also after a
                 migration, reboot or resurrection of this Actor. The recorded run is returned in whatever status it is
