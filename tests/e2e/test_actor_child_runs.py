@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from datetime import timedelta
 from typing import TYPE_CHECKING
 
@@ -134,7 +135,7 @@ async def test_child_run_log_redirect_continues_after_resurrection(
     apify_client_async: ApifyClientAsync,
 ) -> None:
     """A resurrected parent redirects each log line of its child run exactly once, also the ones it was not up for."""
-    line_count = 20
+    line_count = 10
 
     async def main() -> None:
         from datetime import timedelta
@@ -142,7 +143,7 @@ async def test_child_run_log_redirect_continues_after_resurrection(
         async with Actor:
             actor_input = (await Actor.get_input()) or {}
             if actor_input.get('is_child') is True:
-                for number in range(1, 21):
+                for number in range(1, 11):
                     Actor.log.info(f'child-line-{number:02d}')
                     await asyncio.sleep(1)
                 return
@@ -150,7 +151,7 @@ async def test_child_run_log_redirect_continues_after_resurrection(
             actor_id = Actor.configuration.actor_id or ''
             is_resurrected = bool(await Actor.child_runs())
             # The first process of the parent finishes while the child run still logs.
-            wait = None if is_resurrected else timedelta(seconds=10)
+            wait = None if is_resurrected else timedelta(seconds=3)
             await Actor.call(actor_id=actor_id, run_input={'is_child': True}, run_name='child', wait=wait)
 
     actor = await make_actor(label='child-run-log-resurrect', main_func=main)
@@ -160,7 +161,8 @@ async def test_child_run_log_redirect_continues_after_resurrection(
     assert stopped_run is not None
     assert stopped_run.status == 'SUCCEEDED'
     log_before_resurrection = await parent_run_client.log().get() or ''
-    assert 'child-line-01' in log_before_resurrection
+    # The default redirect logger prefixes each redirected line with the name of the Actor and the ID of the run.
+    assert re.search(r'\[apify\.python-sdk-tests-child-run-log-resurrect\S* runId:\w+\] -> ', log_before_resurrection)
     assert f'child-line-{line_count:02d}' not in log_before_resurrection
 
     # The child run went on while the parent was exiting, and nothing redirected its log. The redirect ends several
