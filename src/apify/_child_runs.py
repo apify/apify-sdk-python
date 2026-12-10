@@ -170,8 +170,9 @@ class ChildRunRecord(BaseModel):
     """Timestamp of the last message of the run's log that this Actor run redirected to its own log, `None` if it
     redirected none."""
 
-    log_redirect_finished: bool = False
-    """Whether this Actor run redirected the log of the run up to its end, after the run finished."""
+    log_redirect_finished_at: datetime | None = None
+    """The `finishedAt` of the run at the time this Actor run redirected its log up to its end, `None` if it has not.
+    A run that is resurrected finishes again at a later time, and its log is no longer redirected up to its end."""
 
     @model_serializer(mode='wrap')
     def _serialize(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -182,8 +183,8 @@ class ChildRunRecord(BaseModel):
             del data['checksum']
         if self.last_redirected_log_at is None:
             data.pop('lastRedirectedLogAt', None)
-        if not self.log_redirect_finished:
-            data.pop('logRedirectFinished', None)
+        if self.log_redirect_finished_at is None:
+            data.pop('logRedirectFinishedAt', None)
         return data
 
 
@@ -755,18 +756,22 @@ class ChildRunRegistry:
             return None
         return record.last_redirected_log_at
 
-    def is_log_redirect_finished(self, key: str, run_id: str) -> bool:
-        """Return whether the log of the run recorded under `key` was redirected up to its end.
+    def is_log_redirect_finished(self, key: str, run: Run) -> bool:
+        """Return whether the log of the finished run recorded under `key` was redirected up to its end.
+
+        The log of a run that was resurrected and finished again since then is not redirected up to its end.
 
         Args:
             key: Key of the child run.
-            run_id: ID of the run. `False` is returned unless it is the run under `key`.
+            run: The finished run as just returned by the API. `False` is returned unless it is the run under `key`.
         """
         record = self._get_records().get(key)
-        return record is not None and record.run_id == run_id and record.log_redirect_finished
+        if record is None or record.run_id != run.id or run.finished_at is None:
+            return False
+        return record.log_redirect_finished_at == run.finished_at
 
     async def record_redirected_log(
-        self, key: str, run_id: str, redirected_at: datetime | None, *, finished: bool = False
+        self, key: str, run_id: str, redirected_at: datetime | None, *, finished_run: Run | None = None
     ) -> None:
         """Record how far the log of the run recorded under `key` was redirected.
 
@@ -775,7 +780,7 @@ class ChildRunRegistry:
             run_id: ID of the run. Nothing is recorded unless it is the run under `key`.
             redirected_at: Timestamp of the last redirected message. `None`, or a timestamp that is not later than the
                 recorded one, keeps the recorded one.
-            finished: Whether the log was redirected up to its end, after the run finished.
+            finished_run: The finished run, if its log was redirected up to its end.
         """
         record = self._get_records().get(key)
         if record is None or record.run_id != run_id:
@@ -784,8 +789,8 @@ class ChildRunRegistry:
         recorded_at = record.last_redirected_log_at
         if redirected_at is not None and (recorded_at is None or redirected_at > recorded_at):
             update['last_redirected_log_at'] = redirected_at
-        if finished and not record.log_redirect_finished:
-            update['log_redirect_finished'] = True
+        if finished_run is not None and finished_run.finished_at != record.log_redirect_finished_at:
+            update['log_redirect_finished_at'] = finished_run.finished_at
         if update:
             await self._store(key, record.model_copy(update=update))
 

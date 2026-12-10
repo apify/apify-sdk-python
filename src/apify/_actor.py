@@ -1650,7 +1650,7 @@ class _ActorType:
     ) -> Run | None:
         if run.status in TERMINAL_RUN_STATUSES:
             if key is not None:
-                await self._redirect_finished_run_log(key, run_client, logger=logger)
+                await self._redirect_finished_run_log(key, run_client, run, logger=logger)
             return run
 
         finished_run = await self._wait_for_run(key, run_client, wait=wait, logger=logger)
@@ -1677,6 +1677,7 @@ class _ActorType:
         self,
         key: str,
         run_client: RunClientAsync,
+        run: Run,
         *,
         logger: logging.Logger | Literal['default'] | None,
     ) -> None:
@@ -1688,7 +1689,7 @@ class _ActorType:
         run_id = run_client.resource_id
         if not logger or run_id is None or run_id in self._runs_with_redirected_log:
             return
-        if self._child_run_registry.is_log_redirect_finished(key, run_id):
+        if self._child_run_registry.is_log_redirect_finished(key, run):
             return
 
         self._runs_with_redirected_log.add(run_id)
@@ -1708,7 +1709,7 @@ class _ActorType:
             finally:
                 await streamed_log.stop()
             await self._child_run_registry.record_redirected_log(
-                key, run_id, streamed_log.last_redirected_at, finished=bool(done)
+                key, run_id, streamed_log.last_redirected_at, finished_run=run if done else None
             )
         finally:
             self._runs_with_redirected_log.discard(run_id)
@@ -1748,12 +1749,12 @@ class _ActorType:
                 )
                 return await run_client.wait_for_finish(wait_duration=wait)
 
-            is_run_finished = False
+            redirected_finished_run: Run | None = None
 
             async def record_redirected_log(_: EventPersistStateData | None = None) -> None:
                 if key is not None:
                     await self._child_run_registry.record_redirected_log(
-                        key, run_id, streamed_log.last_redirected_at, finished=is_run_finished
+                        key, run_id, streamed_log.last_redirected_at, finished_run=redirected_finished_run
                     )
 
             # The event is also emitted before a migration and a reboot, after which the redirect cannot record.
@@ -1762,7 +1763,8 @@ class _ActorType:
                 async with status_redirector, streamed_log:
                     finished_run = await run_client.wait_for_finish(wait_duration=wait)
                 # The log is redirected up to its end only once the redirect of a finished run stopped.
-                is_run_finished = finished_run is not None and finished_run.status in TERMINAL_RUN_STATUSES
+                if finished_run is not None and finished_run.status in TERMINAL_RUN_STATUSES:
+                    redirected_finished_run = finished_run
                 return finished_run
             finally:
                 self.event_manager.off(event=Event.PERSIST_STATE, listener=record_redirected_log)
