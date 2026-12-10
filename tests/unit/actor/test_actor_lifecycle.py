@@ -507,7 +507,7 @@ def set_up_platform_env(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.parametrize(
     ('is_at_home', 'expected_calls'),
     [
-        pytest.param(True, [mock.call('Crawled 1/2 pages')], id='on platform'),
+        pytest.param(True, [mock.call('Crawled 1/2 pages')], id='on-platform'),
         pytest.param(False, [], id='locally'),
     ],
 )
@@ -632,10 +632,10 @@ async def test_terminal_status_message_waits_for_in_flight_crawler_status(monkey
 @pytest.mark.parametrize(
     ('first_with_call', 'second_with_call'),
     [
-        pytest.param(False, False, id='both_without_call'),
-        pytest.param(False, True, id='first_without_call'),
-        pytest.param(True, False, id='second_without_call'),
-        pytest.param(True, True, id='both_with_call'),
+        pytest.param(False, False, id='both-without-call'),
+        pytest.param(False, True, id='first-without-call'),
+        pytest.param(True, False, id='second-without-call'),
+        pytest.param(True, True, id='both-with-call'),
     ],
 )
 async def test_actor_sequential_contexts(*, first_with_call: bool, second_with_call: bool) -> None:

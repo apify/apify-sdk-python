@@ -254,8 +254,8 @@ async def test_start_actor(apify_client_async_patcher: ApifyClientAsyncPatcher, 
     [
         pytest.param('actor', 'start', 'start', id='start'),
         pytest.param('actor', 'start', 'call', id='call'),
-        pytest.param('task', 'start', 'start_task', id='start_task'),
-        pytest.param('task', 'start', 'call_task', id='call_task'),
+        pytest.param('task', 'start', 'start_task', id='start-task'),
+        pytest.param('task', 'start', 'call_task', id='call-task'),
     ],
 )
 @pytest.mark.usefixtures('run_waiting')
@@ -281,8 +281,8 @@ async def test_max_items_forwarded_to_client(
     [
         pytest.param('actor', 'start', 'start', id='start'),
         pytest.param('actor', 'start', 'call', id='call'),
-        pytest.param('task', 'start', 'start_task', id='start_task'),
-        pytest.param('task', 'start', 'call_task', id='call_task'),
+        pytest.param('task', 'start', 'start_task', id='start-task'),
+        pytest.param('task', 'start', 'call_task', id='call-task'),
         pytest.param('run', 'resurrect', 'resurrect', id='resurrect'),
     ],
 )
@@ -312,8 +312,8 @@ async def test_max_items_warns_deprecated(
     [
         pytest.param('actor', 'start', 'start', id='start'),
         pytest.param('actor', 'start', 'call', id='call'),
-        pytest.param('task', 'start', 'start_task', id='start_task'),
-        pytest.param('task', 'start', 'call_task', id='call_task'),
+        pytest.param('task', 'start', 'start_task', id='start-task'),
+        pytest.param('task', 'start', 'call_task', id='call-task'),
         pytest.param('run', 'resurrect', 'resurrect', id='resurrect'),
     ],
 )
@@ -339,8 +339,8 @@ async def test_no_max_items_warning_without_max_items(
     [
         pytest.param('actor', 'start', 'start', id='start'),
         pytest.param('actor', 'start', 'call', id='call'),
-        pytest.param('task', 'start', 'start_task', id='start_task'),
-        pytest.param('task', 'start', 'call_task', id='call_task'),
+        pytest.param('task', 'start', 'start_task', id='start-task'),
+        pytest.param('task', 'start', 'call_task', id='call-task'),
     ],
 )
 @pytest.mark.usefixtures('run_waiting')
@@ -601,8 +601,8 @@ async def test_off_removes_event_listener(monkeypatch: pytest.MonkeyPatch) -> No
 _ACTOR_REMOTE_METHODS = [
     pytest.param('actor', 'start', 'start', 'some-actor-id', id='start'),
     pytest.param('actor', 'start', 'call', 'some-actor-id', id='call'),
-    pytest.param('task', 'start', 'start_task', 'some-task-id', id='start_task'),
-    pytest.param('task', 'start', 'call_task', 'some-task-id', id='call_task'),
+    pytest.param('task', 'start', 'start_task', 'some-task-id', id='start-task'),
+    pytest.param('task', 'start', 'call_task', 'some-task-id', id='call-task'),
 ]
 
 
@@ -724,7 +724,7 @@ async def test_get_remaining_time_returns_positive_when_timeout_in_future() -> N
         assert result <= timedelta(minutes=5)
 
 
-@pytest.mark.parametrize('method_name', ['start', 'call'])
+@pytest.mark.parametrize('method_name', [pytest.param('start', id='start'), pytest.param('call', id='call')])
 @pytest.mark.usefixtures('run_waiting')
 async def test_actor_start_and_call_skipped_when_no_inherited_time_remains(
     apify_client_async_patcher: ApifyClientAsyncPatcher,
@@ -747,8 +747,8 @@ async def test_actor_start_and_call_skipped_when_no_inherited_time_remains(
 @pytest.mark.parametrize(
     ('client_method', 'actor_method_name'),
     [
-        pytest.param('start', 'start_task', id='start_task'),
-        pytest.param('start', 'call_task', id='call_task'),
+        pytest.param('start', 'start_task', id='start-task'),
+        pytest.param('start', 'call_task', id='call-task'),
     ],
 )
 @pytest.mark.usefixtures('run_waiting')

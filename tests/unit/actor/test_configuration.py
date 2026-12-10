@@ -19,10 +19,10 @@ from apify.storage_clients._smart_apify._storage_client import SmartApifyStorage
 @pytest.mark.parametrize(
     ('is_at_home', 'disable_browser_sandbox_in', 'disable_browser_sandbox_out'),
     [
-        (False, False, False),
-        (False, True, True),
-        (True, False, True),
-        (True, True, True),
+        pytest.param(False, False, False, id='local-not-disabled'),
+        pytest.param(False, True, True, id='local-disabled'),
+        pytest.param(True, False, True, id='at-home-not-disabled'),
+        pytest.param(True, True, True, id='at-home-disabled'),
     ],
 )
 def test_disable_browser_sandbox(
@@ -383,7 +383,7 @@ def test_actor_pricing_info_dict_without_event_description_is_not_mutated() -> N
     assert 'eventDescription' not in search_event
 
 
-@pytest.mark.parametrize('env_value', ['', '{}'])
+@pytest.mark.parametrize('env_value', [pytest.param('', id='empty-string'), pytest.param('{}', id='empty-object')])
 def test_actor_pricing_info_env_var_empty_becomes_none(monkeypatch: pytest.MonkeyPatch, env_value: str) -> None:
     """Platform sends `APIFY_ACTOR_PRICING_INFO={}` for Actors without a pricing model.
 
@@ -418,10 +418,10 @@ def test_actor_storage_json_env_var(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.parametrize(
     ('env_var', 'attr', 'expected'),
     [
-        ('APIFY_TIMEOUT_AT', 'timeout_at', None),
-        ('ACTOR_MAX_PAID_DATASET_ITEMS', 'max_paid_dataset_items', None),
-        ('ACTOR_MAX_TOTAL_CHARGE_USD', 'max_total_charge_usd', None),
-        ('APIFY_USER_IS_PAYING', 'user_is_paying', False),
+        pytest.param('APIFY_TIMEOUT_AT', 'timeout_at', None, id='timeout-at'),
+        pytest.param('ACTOR_MAX_PAID_DATASET_ITEMS', 'max_paid_dataset_items', None, id='max-paid-dataset-items'),
+        pytest.param('ACTOR_MAX_TOTAL_CHARGE_USD', 'max_total_charge_usd', None, id='max-total-charge-usd'),
+        pytest.param('APIFY_USER_IS_PAYING', 'user_is_paying', False, id='user-is-paying'),
     ],
 )
 def test_typed_env_var_empty_string_falls_back_to_default(

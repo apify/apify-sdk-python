@@ -393,8 +393,8 @@ async def test_compute_push_data_limit_without_default_dataset(mock_client: Magi
 @pytest.mark.parametrize(
     ('charged_count', 'expected_limit'),
     [
-        pytest.param(3, 1, id='exhausted budget lets one item through'),
-        pytest.param(4, 0, id='strictly over budget lets nothing through'),
+        pytest.param(3, 1, id='exhausted-budget'),
+        pytest.param(4, 0, id='over-budget'),
     ],
 )
 async def test_compute_push_data_limit_exhausted_budget(
@@ -756,7 +756,7 @@ async def test_charge_over_budget_registers_full_count(mock_client: MagicMock) -
 @pytest.mark.parametrize(
     'is_at_home',
     [
-        pytest.param(True, id='on platform'),
+        pytest.param(True, id='on-platform'),
         pytest.param(False, id='local'),
     ],
 )

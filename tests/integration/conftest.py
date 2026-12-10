@@ -85,7 +85,7 @@ def prepare_test_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Callabl
     return _prepare_test_env
 
 
-@pytest.fixture(params=['single', 'shared'])
+@pytest.fixture(params=[pytest.param('single', id='single'), pytest.param('shared', id='shared')])
 async def request_queue_apify(
     apify_token: str, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
 ) -> AsyncGenerator[RequestQueue]:
