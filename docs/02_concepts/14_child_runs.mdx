@@ -1,0 +1,150 @@
+---
+id: child-runs
+title: Child runs
+description: Track, name, abort, and limit the runs your Actor starts, also across migrations and restarts.
+---
+
+import RunnableCodeBlock from '@site/src/components/RunnableCodeBlock';
+import ApiLink from '@theme/ApiLink';
+
+import NamedCallExample from '!!raw-loader!roa-loader!./code/14_child_runs_named_call.py';
+import ListExample from '!!raw-loader!roa-loader!./code/14_child_runs_list.py';
+import AbortWithParentExample from '!!raw-loader!roa-loader!./code/14_child_runs_abort_with_parent.py';
+import ConcurrencyLimitExample from '!!raw-loader!roa-loader!./code/14_child_runs_concurrency_limit.py';
+import AutoMemoizeExample from '!!raw-loader!roa-loader!./code/14_child_runs_auto_memoize.py';
+
+An Actor can start other Actors and build a larger workflow from them. The runs your Actor starts with <ApiLink to="class/Actor#start">`Actor.start`</ApiLink>, <ApiLink to="class/Actor#call">`Actor.call`</ApiLink>, <ApiLink to="class/Actor#start_task">`Actor.start_task`</ApiLink>, or <ApiLink to="class/Actor#call_task">`Actor.call_task`</ApiLink> are its child runs, and your Actor run is their parent. For the basics of these methods, see [Interacting with other Actors](./interacting-with-other-actors). For a complete example of a parent Actor, see [Running other Actors from your Actor](../guides/running-other-actors).
+
+The platform can stop the process of your Actor and start it again at any time. A [migration](https://docs.apify.com/platform/actors/development/builds-and-runs/state-persistence) moves the run to another server, and a reboot or a resurrection starts it again too. Each time, your code runs from the beginning, with the same run ID and the same default storages. Without help from the SDK, the new process doesn't know about the child runs the earlier process started. It starts them a second time, and nothing waits for the first ones.
+
+The SDK records every child run, so your Actor knows about its child runs in every process. With these records, your Actor can:
+
+- List its child runs, including the runs started by earlier processes.
+- Name a child run, so that the same call in a later process returns the recorded run instead of starting a new one.
+- Abort its child runs when it's aborted or exits.
+- Limit how many child runs are active at once.
+
+:::caution Experimental
+
+Child run features are experimental. Their behavior and interface may change in future versions. The SDK emits a `UserWarning`, once per process, when you use `run_name`, `Actor.child_runs`, `auto_memoize_child_runs`, or `max_concurrent_child_runs`.
+
+:::
+
+## How child run tracking works
+
+Child run tracking is on by default. The SDK keeps a registry of the child runs in the default key-value store of your Actor run, under the `APIFY_ACTOR_CHILD_RUNS` key. Each record holds the run ID, the last status the SDK saw, and whether the run is aborted with the parent. A named run also has its run name and a checksum of its request.
+
+The registry follows the life of your Actor run:
+
+- The SDK records each child run before the call that started it returns.
+- When your Actor starts, the SDK loads the registry. A new process after a migration, reboot, or resurrection therefore sees the child runs of the earlier processes.
+- After a metamorph, the target Actor inherits the registry, since it uses the same default key-value store. The JavaScript and Python SDKs use the same registry format.
+- `Actor.reboot`, `Actor.metamorph`, and `Actor.exit` first wait up to 10 seconds for the child run starts that are already sent, so that each started run gets recorded.
+
+The registry includes only the runs started by the four `Actor` methods. A run that you start directly through the API client, for example with `Actor.apify_client.actor(...).start()`, isn't a child run.
+
+## Listing child runs
+
+<ApiLink to="class/Actor#child_runs">`Actor.child_runs`</ApiLink> returns a client for each child run, in the order in which the runs started. The list includes the runs started by earlier processes of your Actor run. Each client is a <ApiLink to="class/ChildRunClient">`ChildRunClient`</ApiLink>, a regular [`RunClientAsync`](https://docs.apify.com/api/client/python/reference/class/RunClientAsync) with two more read-only properties:
+
+- `run_name` is the run name of the call that recorded the run, or `None` for a run started without one.
+- `abort_with_parent` is whether the run is aborted together with your Actor run.
+
+<RunnableCodeBlock className="language-python" language="python">
+    {ListExample}
+</RunnableCodeBlock>
+
+The properties are a snapshot from the time of the `Actor.child_runs` call. The registry doesn't expose the run status, since the recorded status can be out of date. To get the current run, call `await client.get()`.
+
+A client for a run that was started with a custom `token` in the current process uses that token. The SDK doesn't store tokens, so a run recorded by an earlier process gets a client with the default token.
+
+## Naming child runs
+
+A run name identifies one call within your Actor run. Pass it as `run_name` to any of the four methods. All calls with the same run name refer to the same child run, for the whole life of your Actor run, across processes:
+
+- The first call starts the run and records it under the run name.
+- Every later call with the same run name returns the recorded run, in whatever status it's in, and starts nothing.
+- If the recorded run no longer exists, for example because it was deleted, the call logs a warning and starts a new run in its place.
+
+<RunnableCodeBlock className="language-python" language="python">
+    {NamedCallExample}
+</RunnableCodeBlock>
+
+`Actor.start` and `Actor.start_task` return the recorded run right away. `Actor.call` and `Actor.call_task` wait until it finishes, as for a new run. When they return a recorded run, they stream only the log lines that the child writes from then on, so the log of your Actor doesn't repeat what an earlier process already printed.
+
+A run name has 1 to 63 characters, and only ASCII letters, digits, `_`, and `-`. Any other value raises a `ValueError`, and the call starts no run.
+
+Note that:
+
+- A run name is meant for one call. Reusing it with a different Actor, task, input, `build`, `force_permission_level`, or `webhooks` raises a `ValueError` and starts nothing. Other options, such as `memory_mbytes`, `timeout`, or `max_total_charge_usd`, can differ between calls.
+- The input is compared too, so keep it the same in every process. A value that changes between processes, such as the current time, makes the named call in the next process raise a `ValueError`.
+- An input that isn't sent as JSON, such as `bytes` or a stream, isn't compared. The call logs a warning instead.
+- Concurrent calls with the same run name in one process, for example from `asyncio.gather`, start only one run. The other calls wait for it and return it.
+- A run in a terminal status stays in that status. A `FAILED` run is returned as `FAILED` by every later call. To try again, use a different run name.
+- With `restart_on_error`, a parent that fails because of a `FAILED` named child fails again after the restart, since the same call returns the same failed run. Handle the status of the child run in your code to avoid this loop.
+
+### Implicit run names
+
+The `auto_memoize_child_runs` option of <ApiLink to="class/Configuration">`Configuration`</ApiLink> gives every call without a `run_name` an implicit run name. The SDK derives the name from the Actor or task, the input, and the run options that a run name is checked against. Identical calls then resolve to the same run, also across processes, without naming each call. You can also turn the option on with the `APIFY_AUTO_MEMOIZE_CHILD_RUNS` environment variable.
+
+<RunnableCodeBlock className="language-python" language="python">
+    {AutoMemoizeExample}
+</RunnableCodeBlock>
+
+Note that:
+
+- The option is off by default. With the option on, code that makes the same call twice on purpose, such as a retry loop or a repeated notification, gets the first run back, including a `FAILED` one. To start a second identical run, pass a `run_name`.
+- A call with an implicit run name needs a JSON input. Any other input raises a `TypeError`.
+- The client of a run with an implicit run name has `run_name` set to `None`.
+
+## Aborting child runs with the parent
+
+When your Actor run ends, its child runs keep running, and you pay for them until they finish. To end a child run together with your Actor run, pass `abort_with_parent=True` to any of the four methods. The SDK then gracefully aborts the child run when:
+
+- Your Actor run receives the `ABORTING` event of a graceful abort.
+- Your Actor exits through `Actor.exit` or `Actor.fail`, or by leaving `async with Actor`, also with an exception.
+
+The abort happens on every exit, whatever the exit code. Before your Actor exits, wait for the child runs it needs. The `abort_with_parent` property of the clients from `Actor.child_runs` helps with that.
+
+<RunnableCodeBlock className="language-python" language="python">
+    {AbortWithParentExample}
+</RunnableCodeBlock>
+
+The SDK sends one abort request to each marked child run that's still active, in parallel, including the runs started by earlier processes. It waits up to 10 seconds for the requests and logs the ones that fail. A child run that is itself a parent does the same, so the abort goes down the whole tree of runs.
+
+Note that:
+
+- The option is off by default, since an abort throws away the work the child run hasn't finished yet.
+- A hard abort, a timeout, an out-of-memory kill, or a crash of your Actor run leaves the child runs running. So does a process that ends without `Actor.exit`, and the exit after `Actor.reboot` or `Actor.metamorph`.
+- For a named call that returns a recorded run, `True` and `False` replace the recorded value, and `None`, the default, keeps it.
+- Once the abort starts, a call with `abort_with_parent=True` raises a `RuntimeError` instead of starting a run.
+- The option can't be combined with a custom `token`, since the SDK doesn't store tokens and couldn't abort the run after a migration.
+- The SDK never resurrects a child run. A child run that you resurrect yourself, for example with `resurrect()` on its client, keeps its terminal status in the registry, so the abort skips it.
+
+## Limiting concurrent child runs
+
+An Actor that starts many child runs at once can hit the memory or concurrent run limit of your account. To limit how many child runs are active at once, pass `max_concurrent_child_runs` to `Actor`. A child run counts as active while its status is `READY`, `RUNNING`, `ABORTING`, or `TIMING-OUT`. At the limit, a call that would start a new run waits until another child run finishes. The waiting calls start in the order in which they reached the limit.
+
+<RunnableCodeBlock className="language-python" language="python">
+    {ConcurrencyLimitExample}
+</RunnableCodeBlock>
+
+Note that:
+
+- The child runs started by earlier processes count too, so the limit holds across migrations.
+- The SDK doesn't learn right away when a child run finishes. If nothing waits for the run, the SDK fetches it again before it counts it, once its status is more than 10 seconds old.
+- A named call that returns a recorded run doesn't wait, since its run already holds a slot.
+- The limit isn't stored. Pass the same value in every process.
+- Once your Actor run is being aborted or is exiting, a call that would have to wait raises a `RuntimeError`.
+
+The limit counts only the child runs of your Actor run. If other runs use the resources of your account too, pass `wait_for_resources=True` to the four methods. The SDK then retries the start every 10 seconds while the platform rejects it for the memory or concurrent run limit of the account.
+
+## Turning tracking off
+
+Each change to the registry rewrites the whole record in the key-value store. If your Actor starts many child runs and doesn't need the features on this page, turn tracking off with `Actor(track_child_runs=False)`. Child runs then behave as plain runs, and `Actor.child_runs`, `run_name`, `abort_with_parent`, `max_concurrent_child_runs`, and `auto_memoize_child_runs` raise an error.
+
+Once the registry holds more than 50 child runs, the SDK logs a warning, once per process. To mute it, pass `disable_excessive_child_run_warning=True` to `Actor`.
+
+## Limitations
+
+The SDK records a child run only after the platform has started it. If the process of your Actor ends between these two steps, the child run isn't recorded. The SDK then doesn't list it, abort it, or count it toward the limit, and a named call in the next process starts a second run.
