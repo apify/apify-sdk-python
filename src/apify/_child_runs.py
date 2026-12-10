@@ -62,11 +62,12 @@ _NOT_FOUND_RETRY_INTERVAL_SECS = 0.25
 EXCESSIVE_CHILD_RUNS_THRESHOLD = 50
 """Number of records above which the registry logs a warning about its size, once per process."""
 
-RUN_NAME_PATTERN = re.compile(r'[a-zA-Z0-9_-]{1,63}')
-"""Format of an explicit `run_name`: characters and a length that the platform can use as a key if it stores run names.
+RUN_NAME_MAX_LENGTH = 63
+"""Maximum length of a run name, explicit or implicit. It matches the limit for storage names."""
 
-An implicit run name is the 64-character checksum of the request, and this format does not apply to it.
-"""
+RUN_NAME_PATTERN = re.compile(rf'[a-zA-Z0-9_-]{{1,{RUN_NAME_MAX_LENGTH}}}')
+"""Format of a run name, explicit or implicit: characters and a length that the platform can use as a key if it stores
+run names."""
 
 
 def resendable_run_input(run_input: Any, *, wait_for_resources: bool | timedelta) -> tuple[Any, bool | timedelta]:
@@ -137,8 +138,12 @@ def run_name_from_key(key: str) -> str | None:
 
 
 def implicit_key(checksum: str) -> str:
-    """Return the registry key of a child run whose implicit run name is the checksum of its request."""
-    return f'implicit:{checksum}'
+    """Return the registry key of a child run whose implicit run name is derived from the checksum of its request.
+
+    The implicit run name is the first `RUN_NAME_MAX_LENGTH` characters of the 64-character checksum, so it matches
+    `RUN_NAME_PATTERN` like an explicit one.
+    """
+    return f'implicit:{checksum[:RUN_NAME_MAX_LENGTH]}'
 
 
 class ChildRunRecord(BaseModel):

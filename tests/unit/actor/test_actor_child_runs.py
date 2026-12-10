@@ -1950,7 +1950,7 @@ async def test_implicit_run_name_returns_run_of_identical_call(
     checksum = checksum_request(actor_id='some-actor', run_input={'q': 1}, options={'build': 'beta'})
     assert first.id == second.id == 'new-run'
     assert len(apify_client_async_patcher.calls['actor']['start']) == 1
-    assert keys == [f'implicit:{checksum}']
+    assert keys == [f'implicit:{checksum[:63]}']
 
 
 @pytest.mark.parametrize(
@@ -2012,7 +2012,7 @@ async def test_implicit_run_name_resolves_run_recorded_by_earlier_process(
 
     async with Actor:
         kvs = await Actor.open_key_value_store()
-        await kvs.set_value(CHILD_RUNS_KEY, stored_registry(runs={f'implicit:{checksum}': record}))
+        await kvs.set_value(CHILD_RUNS_KEY, stored_registry(runs={f'implicit:{checksum[:63]}': record}))
 
     async with Actor:
         run = await Actor.start('some-actor', {'q': 1})
@@ -2035,7 +2035,7 @@ async def test_implicit_run_name_of_task_call_waits_for_recorded_run(
 
     async with Actor:
         kvs = await Actor.open_key_value_store()
-        await kvs.set_value(CHILD_RUNS_KEY, stored_registry(runs={f'implicit:{checksum}': record}))
+        await kvs.set_value(CHILD_RUNS_KEY, stored_registry(runs={f'implicit:{checksum[:63]}': record}))
 
     async with Actor:
         run = await Actor.call_task('some-task', {'q': 1}, logger=None)
