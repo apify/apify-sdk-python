@@ -1693,6 +1693,20 @@ async def test_child_runs_warns_experimental() -> None:
     assert [warning.filename for warning in warnings if issubclass(warning.category, UserWarning)] == [__file__]
 
 
+async def test_experimental_warning_is_emitted_once(apify_client_async_patcher: ApifyClientAsyncPatcher) -> None:
+    """Using several child run features, also from different lines, emits a single experimental warning."""
+    apify_client_async_patcher.patch('actor', 'start', return_value=make_run('new-run', 'READY'))
+
+    async with Actor:
+        with pytest.warns(UserWarning, match='experimental'):
+            await Actor.child_runs()
+
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', UserWarning)
+            await Actor.start('some-actor', run_name='scrape-eu')
+            await Actor.start('some-actor', run_name='scrape-us')
+
+
 async def test_aborting_event_before_the_registry_is_loaded_waits_for_it() -> None:
     """An abort of the child runs that starts before the registry is loaded aborts the recorded runs after the load."""
     client = Mock()
