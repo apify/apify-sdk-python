@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import secrets
 import sys
 import warnings
 from contextlib import AsyncExitStack, ExitStack
@@ -61,7 +62,7 @@ from apify._crypto import decrypt_input_secrets, load_private_key
 from apify._proxy_configuration import ProxyConfiguration
 from apify._utils import docs_group, docs_name, ensure_context, get_system_info, is_running_in_ipython
 from apify._webhook import to_client_representations
-from apify.events import ApifyEventManager, EventManager, LocalEventManager
+from apify.events import ApifyEventManager, EventManager, ExternalEventListener, LocalEventManager
 from apify.log import _configure_logging, logger
 from apify.storage_clients import ApifyStorageClient, SmartApifyStorageClient
 from apify.storage_clients._file_system import ApifyFileSystemStorageClient
@@ -162,6 +163,9 @@ class _ActorType:
 
     _ACTOR_STATE_KEY = 'APIFY_GLOBAL_STATE'
 
+    _EXTERNAL_EVENTS_TOKEN_KEY = 'APIFY_EXTERNAL_EVENTS_TOKEN'
+    """Key of the default key-value store record with the token a sender of external events has to present."""
+
     def __init__(
         self,
         configuration: Configuration | None = None,
@@ -231,6 +235,9 @@ class _ActorType:
 
         self._runs_with_redirected_log: set[str | None] = set()
         """IDs of the runs whose log a call of this Actor redirects right now."""
+
+        self._external_event_listener: ExternalEventListener | None = None
+        """Receives external events; created on its first use, so an Actor that doesn't use it starts no server."""
 
         self._internal_listeners = ExitStack()
         """Removes the listeners the Actor registered on the event manager, when the Actor leaves its context."""
@@ -397,6 +404,14 @@ class _ActorType:
         self.event_manager.off(event=Event.CRAWLER_STATUS, listener=self._forward_crawler_status)
 
         async def finalize() -> None:
+            # Stop receiving external events first, so that none of them starts new work in an exiting Actor.
+            if self._external_event_listener is not None:
+                try:
+                    await self._external_event_listener.stop()
+                except Exception:
+                    self.log.exception('Failed to stop external event listener')
+                self._external_event_listener = None
+
             starts_deadline = asyncio.get_running_loop().time() + STARTS_IN_FLIGHT_TIMEOUT_SECS
 
             # After a reboot or metamorph, the run goes on in a new container, which still needs its child runs.
@@ -602,6 +617,39 @@ class _ActorType:
             event_manager = service_locator.get_event_manager()
 
         return event_manager
+
+    @property
+    def external_event_listener(self) -> ExternalEventListener:
+        """Receives custom events sent to this Actor run from the outside, over a websocket on its public URL.
+
+        The listener starts its websocket server on the web server port of the Actor when it is first used: on the
+        first `Actor.on` call with a custom event name, or explicitly with
+        `await Actor.external_event_listener.start()`. An Actor that does neither runs no server.
+
+        A sender has to present a token, which is generated for the run and stored in its default key-value store
+        under the `APIFY_EXTERNAL_EVENTS_TOKEN` key. See `ExternalEventListener` for the protocol.
+
+        The external event listener is experimental, so its behavior and interface may change in future versions.
+        """
+        if self._external_event_listener is None:
+            self._external_event_listener = ExternalEventListener(
+                configuration=self.configuration,
+                token=self._get_external_events_token,
+            )
+        return self._external_event_listener
+
+    async def _get_external_events_token(self) -> str:
+        """Get the token for the senders of external events from the default key-value store, or generate it."""
+        store = await self.open_key_value_store()
+
+        # A later process of the same run (e.g. after a migration) keeps the token the senders already have.
+        stored_token = await store.get_value(self._EXTERNAL_EVENTS_TOKEN_KEY)
+        if isinstance(stored_token, str) and stored_token:
+            return stored_token
+
+        token = secrets.token_urlsafe(32)
+        await store.set_value(self._EXTERNAL_EVENTS_TOKEN_KEY, token)
+        return token
 
     @cached_property
     def _charging_manager_implementation(self) -> ChargingManagerImplementation:
@@ -1091,9 +1139,11 @@ class _ActorType:
     ) -> EventListener[EventExitData]: ...
     @overload
     def on(self, event_name: Event, listener: EventListener[None]) -> EventListener[Any]: ...
+    @overload
+    def on(self, event_name: str, listener: EventListener[Any]) -> EventListener[Any]: ...
 
     @_ensure_context
-    def on(self, event_name: Event, listener: EventListener[Any]) -> EventListener[Any]:
+    def on(self, event_name: Event | str, listener: EventListener[Any]) -> EventListener[Any]:
         """Add an event listener to the Actor's event manager.
 
         The following events can be emitted:
@@ -1113,10 +1163,18 @@ class _ActorType:
         - `Event.ABORTING`: Emitted when a user aborts an Actor run on the Apify platform, allowing the Actor time
           to clean up its state if the abort is graceful.
 
+        Any other name is a custom external event, sent to the Actor run from the outside. The first listener of
+        such an event starts a websocket server on the web server port of the Actor, see
+        `Actor.external_event_listener`. External events are experimental, so their behavior and interface may change
+        in future versions.
+
         Args:
-            event_name: The Actor event to listen for.
+            event_name: The Actor event to listen for, or the name of a custom external event.
             listener: The function to be called when the event is emitted (can be async).
         """
+        if not isinstance(event_name, Event):
+            return self.external_event_listener.on(event_name, listener)
+
         self.event_manager.on(event=event_name, listener=listener)
         return listener
 
@@ -1132,16 +1190,24 @@ class _ActorType:
     def off(self, event_name: Literal[Event.EXIT], listener: EventListener[EventExitData]) -> None: ...
     @overload
     def off(self, event_name: Event, listener: EventListener[None]) -> None: ...
+    @overload
+    def off(self, event_name: str, listener: EventListener[Any] | None = None) -> None: ...
 
     @_ensure_context
-    def off(self, event_name: Event, listener: Callable | None = None) -> None:
+    def off(self, event_name: Event | str, listener: Callable | None = None) -> None:
         """Remove a listener, or all listeners, from an Actor event.
 
         Args:
-            event_name: The Actor event for which to remove listeners.
+            event_name: The Actor event, or the custom external event, for which to remove listeners.
             listener: The listener which is supposed to be removed. If not passed, all listeners of this event
                 are removed.
         """
+        if not isinstance(event_name, Event):
+            # Removing listeners must not be what creates the listener and with it the websocket server.
+            if self._external_event_listener is not None:
+                self._external_event_listener.off(event_name, listener)
+            return
+
         self.event_manager.off(event=event_name, listener=listener)
 
     def is_at_home(self) -> bool:
