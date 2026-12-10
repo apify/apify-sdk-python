@@ -162,7 +162,11 @@ async def test_child_run_log_redirect_continues_after_resurrection(
     assert stopped_run.status == 'SUCCEEDED'
     log_before_resurrection = await parent_run_client.log().get() or ''
     # The default redirect logger prefixes each redirected line with the name of the Actor and the ID of the run.
-    assert re.search(r'\[apify\.python-sdk-tests-child-run-log-resurrect\S* runId:\w+\] -> ', log_before_resurrection)
+    redirect_prefix = re.search(
+        r'\[apify\.python-sdk-tests-child-run-log-resurrect\S* runId:(\w+)\] -> ', log_before_resurrection
+    )
+    assert redirect_prefix is not None
+    child_run_id = redirect_prefix.group(1)
     assert f'child-line-{line_count:02d}' not in log_before_resurrection
 
     # The child run went on while the parent was exiting, and nothing redirected its log. The redirect ends several
@@ -173,5 +177,8 @@ async def test_child_run_log_redirect_continues_after_resurrection(
     assert resurrected_run.status == 'SUCCEEDED'
 
     parent_log = await parent_run_client.log().get() or ''
-    line_counts = {number: parent_log.count(f'child-line-{number:02d}') for number in range(1, line_count + 1)}
-    assert line_counts == dict.fromkeys(range(1, line_count + 1), 1), parent_log
+    child_log = await apify_client_async.run(child_run_id).log().get() or ''
+    child_lines = [line.strip() for line in child_log.splitlines() if line.strip()]
+    assert len(child_lines) >= line_count
+    redirect_counts = {line: parent_log.count(f'-> {line}') for line in child_lines}
+    assert redirect_counts == dict.fromkeys(child_lines, 1), parent_log
