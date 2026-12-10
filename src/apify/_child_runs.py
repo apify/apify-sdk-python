@@ -176,17 +176,14 @@ class ChildRunRecord(BaseModel):
     @model_serializer(mode='wrap')
     def _serialize(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # Only the missing known optional fields are left out. Unknown fields are kept as they are, also when they
-        # are null.
+        # are null. The registry is stored under the camelCase names it shares with the other SDKs.
         data = handler(self)
         if self.checksum is None:
             del data['checksum']
         if self.last_redirected_log_at is None:
-            # The key is the alias only when the record is dumped by alias.
             data.pop('lastRedirectedLogAt', None)
-            data.pop('last_redirected_log_at', None)
         if not self.log_redirect_finished:
             data.pop('logRedirectFinished', None)
-            data.pop('log_redirect_finished', None)
         return data
 
 
