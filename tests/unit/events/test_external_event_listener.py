@@ -3,12 +3,13 @@ from __future__ import annotations
 import json
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any
-from unittest.mock import AsyncMock, Mock, call
+from unittest.mock import ANY, AsyncMock, Mock, call
 
 import pytest
 import websockets.asyncio.client
 import websockets.exceptions
 
+from ..._utils import poll_until_condition
 from apify import Actor, Configuration, Event
 from apify._consts import ActorEnvVars
 from apify.events import ExternalEventClient, ExternalEventListener, ExternalEventMessage
@@ -33,12 +34,15 @@ async def send_event(listener: ExternalEventListener, message: Any, *, token: st
     headers = {'Authorization': f'Bearer {token}'}
 
     async with websockets.asyncio.client.connect(url, additional_headers=headers) as websocket:
+        welcome_message = json.loads(await websocket.recv())
+        assert set(welcome_message) == {'clientId'}
+
         await websocket.send(json.dumps(message))
         return json.loads(await websocket.recv())
 
 
 async def test_event_is_passed_to_its_listeners(listener: ExternalEventListener) -> None:
-    """A received event calls the async and the sync listeners of its name with the event data."""
+    """A received event calls the async and the sync listeners of its name with the event data and the client ID."""
     async_listener = AsyncMock()
     sync_listener = Mock()
     other_listener = AsyncMock()
@@ -51,8 +55,8 @@ async def test_event_is_passed_to_its_listeners(listener: ExternalEventListener)
     await listener.wait_for_all_listeners_to_complete()
 
     assert response == {'accepted': True}
-    async_listener.assert_awaited_once_with({'reason': 'rate limited'})
-    sync_listener.assert_called_once_with({'reason': 'rate limited'})
+    async_listener.assert_awaited_once_with({'reason': 'rate limited'}, ANY)
+    sync_listener.assert_called_once_with({'reason': 'rate limited'}, ANY)
     other_listener.assert_not_awaited()
 
 
@@ -135,6 +139,7 @@ async def test_token_is_accepted_in_query_parameter(listener: ExternalEventListe
     url = f'ws://127.0.0.1:{listener.port}{ExternalEventListener.PATH}?token={TOKEN}'
 
     async with websockets.asyncio.client.connect(url) as websocket:
+        await websocket.recv()
         await websocket.send(json.dumps({'name': 'pause'}))
         response = json.loads(await websocket.recv())
 
@@ -194,7 +199,7 @@ async def test_actor_on_with_custom_event_name_receives_external_events(monkeypa
             await send_event(external_event_listener, {'name': 'pause'}, token='wrong-token')
 
     assert response == {'accepted': True}
-    pause_listener.assert_awaited_once_with(5)
+    pause_listener.assert_awaited_once_with(5, ANY)
     assert not external_event_listener.is_started
 
 
@@ -217,7 +222,7 @@ async def test_client_sends_events(listener: ExternalEventListener, client: Exte
     await client.send('pause')
     await listener.wait_for_all_listeners_to_complete()
 
-    assert pause_listener.await_args_list == [call({'reason': 'rate limited'}), call(None)]
+    assert pause_listener.await_args_list == [call({'reason': 'rate limited'}, client.id), call(None, client.id)]
 
 
 async def test_client_send_raises_when_event_is_refused(client: ExternalEventClient) -> None:
@@ -290,3 +295,71 @@ async def test_client_for_run_raises_without_stored_token() -> None:
 
     with pytest.raises(RuntimeError, match='has not started its external event listener'):
         await ExternalEventClient.for_run('run-id', apify_client=apify_client)
+
+
+async def test_listener_with_one_parameter_gets_only_event_data(
+    listener: ExternalEventListener,
+    client: ExternalEventClient,
+) -> None:
+    """A listener that takes one parameter is called with the event data, without the client ID."""
+    calls = Mock()
+
+    async def listener_with_one_parameter(data: Any) -> None:
+        calls(data)
+
+    listener.on('pause', listener_with_one_parameter)
+
+    await client.send('pause', 5)
+    await listener.wait_for_all_listeners_to_complete()
+
+    calls.assert_called_once_with(5)
+
+
+async def test_each_client_gets_its_own_id(listener: ExternalEventListener, client: ExternalEventClient) -> None:
+    """The listener assigns a different ID to every connection and lists the connected ones."""
+    url = f'ws://127.0.0.1:{listener.port}{ExternalEventListener.PATH}'
+
+    async with ExternalEventClient(url, token=TOKEN) as other_client:
+        assert other_client.id != client.id
+        assert sorted(listener.client_ids) == sorted([client.id, other_client.id])
+        other_client_id = other_client.id
+
+    await poll_until_condition(lambda: listener.client_ids, lambda client_ids: other_client_id not in client_ids)
+    assert listener.client_ids == [client.id]
+
+
+async def test_emit_to_client_id_reaches_only_that_client(
+    listener: ExternalEventListener,
+    client: ExternalEventClient,
+) -> None:
+    """An event emitted to one client ID is not sent to the other connected clients."""
+    url = f'ws://127.0.0.1:{listener.port}{ExternalEventListener.PATH}'
+
+    async with ExternalEventClient(url, token=TOKEN) as other_client:
+        listener.emit('progress', 'for the other client', to=other_client.id)
+        listener.emit('progress', 'for the first client', to=[client.id])
+        listener.emit('progress', 'for a disconnected client', to='unknown-id')
+        listener.emit('progress', 'for all')
+
+        assert [(await client.receive()).data for _ in range(2)] == ['for the first client', 'for all']
+        assert [(await other_client.receive()).data for _ in range(2)] == ['for the other client', 'for all']
+
+
+async def test_listener_can_answer_the_sender_only(
+    listener: ExternalEventListener,
+    client: ExternalEventClient,
+) -> None:
+    """A listener that emits to the client ID it was called with answers only the client that sent the event."""
+    url = f'ws://127.0.0.1:{listener.port}{ExternalEventListener.PATH}'
+
+    async def answer(data: Any, client_id: str) -> None:
+        listener.emit('answer', data, to=client_id)
+
+    listener.on('question', answer)
+
+    async with ExternalEventClient(url, token=TOKEN) as other_client:
+        await other_client.send('question', 'from the other client')
+        await client.send('question', 'from the first client')
+
+        assert (await client.receive()).data == 'from the first client'
+        assert (await other_client.receive()).data == 'from the other client'

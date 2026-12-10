@@ -51,6 +51,7 @@ class ExternalEventClient:
         self._url = url
         self._token = token
 
+        self._id: str | None = None
         self._websocket: websockets.asyncio.client.ClientConnection | None = None
         self._read_task: asyncio.Task[None] | None = None
         self._send_lock = asyncio.Lock()
@@ -93,6 +94,16 @@ class ExternalEventClient:
 
         return cls(url, token=token_record['value'])
 
+    @property
+    def id(self) -> str:
+        """The ID the Actor run assigned to this connection. The Actor uses it to send an event to this client only.
+
+        A new connection gets a new ID.
+        """
+        if self._id is None:
+            raise ConnectionError('The external event client is not connected.')
+        return self._id
+
     async def __aenter__(self) -> Self:
         """Connect to the external event listener of the Actor run."""
         await self.connect()
@@ -114,6 +125,16 @@ class ExternalEventClient:
 
         headers = {'Authorization': f'Bearer {self._token}'}
         self._websocket = await websockets.asyncio.client.connect(self._url, additional_headers=headers)
+
+        # The listener sends the ID of the connection first, before any answer or event.
+        try:
+            welcome_message = json.loads(await self._websocket.recv())
+            self._id = welcome_message['clientId']
+        except BaseException:
+            await self._websocket.close()
+            self._websocket = None
+            raise
+
         self._read_task = asyncio.create_task(self._read_messages(self._websocket), name='Task-external-event-client')
 
     async def close(self) -> None:
@@ -122,6 +143,7 @@ class ExternalEventClient:
         read_task = self._read_task
         self._websocket = None
         self._read_task = None
+        self._id = None
 
         if websocket is not None:
             await websocket.close()

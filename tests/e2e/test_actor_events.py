@@ -267,7 +267,7 @@ async def test_external_events_are_received_over_websocket(
 
         received_count = 0
 
-        async def print_event(data: Any) -> None:
+        async def print_event(data: Any, client_id: str) -> None:
             nonlocal received_count
             received_count += 1
             print(f'Received external event: {data}', flush=True)
@@ -277,8 +277,9 @@ async def test_external_events_are_received_over_websocket(
                 'received': data,
                 'received_count': received_count,
                 'run_id': Actor.configuration.actor_run_id,
+                'client_id': client_id,
             }
-            Actor.external_event_listener.emit('reply', reply)
+            Actor.external_event_listener.emit('reply', reply, to=client_id)
 
         async with Actor:
             Actor.on('message', print_event)
@@ -307,6 +308,7 @@ async def test_external_events_are_received_over_websocket(
     replies = list[ExternalEventMessage]()
 
     async with await ExternalEventClient.for_run(run.id, apify_client=apify_client_async) as client:
+        client_id = client.id
         for event_text in event_texts:
             await client.send('message', event_text)
             replies.append(await client.receive())
@@ -315,6 +317,7 @@ async def test_external_events_are_received_over_websocket(
     assert [reply.data['received'] for reply in replies] == event_texts
     assert [reply.data['received_count'] for reply in replies] == [1, 2, 3]
     assert [reply.data['run_id'] for reply in replies] == [run.id, run.id, run.id]
+    assert [reply.data['client_id'] for reply in replies] == [client_id, client_id, client_id]
 
     await run_client.abort()
     run_result = await run_client.wait_for_finish(wait_duration=timedelta(seconds=600))
@@ -350,14 +353,14 @@ async def test_parent_and_child_run_exchange_external_events(
         async def run_child() -> None:
             finished = asyncio.Event()
 
-            async def process_task(number: int) -> None:
+            async def process_task(number: int, client_id: str) -> None:
                 print(f'Child received task: {number}', flush=True)
                 result = {
                     'number': number,
                     'squared': number * number,
                     'child_run_id': Actor.configuration.actor_run_id,
                 }
-                Actor.external_event_listener.emit('result', result)
+                Actor.external_event_listener.emit('result', result, to=client_id)
 
             async def finish(_data: Any) -> None:
                 print('Child received finish', flush=True)

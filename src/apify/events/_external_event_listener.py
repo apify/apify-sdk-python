@@ -6,6 +6,7 @@ import hmac
 import inspect
 import json
 from collections import defaultdict
+from collections.abc import Callable, Coroutine
 from http import HTTPStatus
 from logging import getLogger
 from typing import TYPE_CHECKING, Any, Self, cast
@@ -20,12 +21,10 @@ from crawlee.events._types import Event
 from apify._utils import docs_group
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Iterable
     from types import TracebackType
 
     from websockets.http11 import Request, Response
-
-    from crawlee.events._types import EventListener
 
     from apify._configuration import Configuration
 
@@ -33,6 +32,15 @@ logger = getLogger(__name__)
 
 _RESERVED_EVENT_NAMES = frozenset(event.value for event in Event)
 """Names of the platform and framework events, which only the event manager emits."""
+
+ExternalEventCallback = (
+    Callable[[], Coroutine[Any, Any, None] | None]
+    | Callable[[Any], Coroutine[Any, Any, None] | None]
+    | Callable[[Any, str], Coroutine[Any, Any, None] | None]
+)
+"""A listener of an external event. It takes nothing, the event data, or the event data and the ID of the client that
+sent the event.
+"""
 
 EXTERNAL_EVENTS_TOKEN_KEY = 'APIFY_EXTERNAL_EVENTS_TOKEN'
 """Key of the default key-value store record in which an Actor keeps the token of its external event listener."""
@@ -63,7 +71,13 @@ class ExternalEventListener:
 
     The server answers each message with `{"accepted": true}`, or with `{"accepted": false, "error": "..."}` when
     the message is malformed or no listener is registered for the event. Events the Actor emits with `emit` are sent
-    to all connected senders as messages of the same shape. `ExternalEventClient` implements the sender's side.
+    to all connected clients, or to the chosen ones, as messages of the same shape. `ExternalEventClient` implements
+    the client's side.
+
+    The server gives each connection a unique client ID and sends it to the client as the first message,
+    `{"clientId": "..."}`. A listener gets the ID of the client that sent the event as its second argument, and
+    `emit` takes the IDs to send an event to. The ID identifies a connection, not a person or a program: all the
+    clients present the same token, and a client that reconnects gets a new ID.
 
     The server starts on the first `on` call, or explicitly with `start` or by entering the listener as an async
     context manager. It occupies the Actor's web server port, so it can't be combined with another server on it.
@@ -100,8 +114,11 @@ class ExternalEventListener:
         self._token: str | None = None
         self._server: websockets.asyncio.server.Server | None = None
         self._start_task: asyncio.Task[None] | None = None
-        self._listeners: defaultdict[str, list[EventListener[Any]]] = defaultdict(list)
+        self._listeners: defaultdict[str, list[ExternalEventCallback]] = defaultdict(list)
         self._listener_tasks: set[asyncio.Task[None]] = set()
+
+        self._connections: dict[str, websockets.asyncio.server.ServerConnection] = {}
+        """The open connections by the client ID, which the server assigned to them."""
 
     @property
     def url(self) -> str:
@@ -117,6 +134,11 @@ class ExternalEventListener:
             raise RuntimeError('The external event listener is not started.')
         socket = next(iter(self._server.sockets))
         return socket.getsockname()[1]
+
+    @property
+    def client_ids(self) -> list[str]:
+        """IDs of the currently connected clients."""
+        return list(self._connections)
 
     @property
     def is_started(self) -> bool:
@@ -137,14 +159,15 @@ class ExternalEventListener:
         """Stop the websocket server."""
         await self.stop()
 
-    def on(self, event_name: str, listener: EventListener[Any]) -> EventListener[Any]:
+    def on(self, event_name: str, listener: ExternalEventCallback) -> ExternalEventCallback:
         """Add a listener of an external event, and start the websocket server unless it runs already.
 
         The server is started in the background. Call `start` to wait for it and to get the error if it fails.
 
         Args:
             event_name: The name of the external event to listen for.
-            listener: The function to be called with the event data when the event is received (can be async).
+            listener: The function to be called when the event is received (can be async). It gets the event data
+                and the ID of the client that sent the event, if it takes one or two arguments.
 
         Raises:
             ValueError: If the name belongs to a platform event.
@@ -156,7 +179,7 @@ class ExternalEventListener:
         self._start_in_background()
         return listener
 
-    def off(self, event_name: str, listener: EventListener[Any] | None = None) -> None:
+    def off(self, event_name: str, listener: ExternalEventCallback | None = None) -> None:
         """Remove a listener, or all listeners, of an external event. The websocket server keeps running.
 
         Args:
@@ -170,12 +193,14 @@ class ExternalEventListener:
         with contextlib.suppress(ValueError):
             self._listeners[event_name].remove(listener)
 
-    def emit(self, event_name: str, data: Any = None) -> None:
-        """Send an event to all the currently connected clients. With no client connected, the event is lost.
+    def emit(self, event_name: str, data: Any = None, *, to: str | Iterable[str] | None = None) -> None:
+        """Send an event to the currently connected clients. For a client that is not connected, the event is lost.
 
         Args:
             event_name: The name of the event.
             data: The event payload, any JSON-serializable value.
+            to: The ID of the client, or the IDs of the clients, to send the event to. By default, all the connected
+                clients get it.
 
         Raises:
             ValueError: If the name belongs to a platform event.
@@ -186,8 +211,14 @@ class ExternalEventListener:
         if self._server is None:
             return
 
+        if to is None:
+            connections = list(self._connections.values())
+        else:
+            client_ids = [to] if isinstance(to, str) else to
+            connections = [self._connections[client_id] for client_id in client_ids if client_id in self._connections]
+
         message = json.dumps({'name': event_name, 'data': data})
-        websockets.asyncio.server.broadcast(self._server.connections, message)
+        websockets.asyncio.server.broadcast(connections, message)
 
     async def start(self) -> None:
         """Start the websocket server, unless it runs already.
@@ -302,12 +333,21 @@ class ExternalEventListener:
         return None
 
     async def _handle_connection(self, connection: websockets.asyncio.server.ServerConnection) -> None:
-        with contextlib.suppress(websockets.exceptions.ConnectionClosed):
-            async for raw_message in connection:
-                response = self._handle_message(raw_message)
-                await connection.send(json.dumps(response))
+        # The ID comes from the server, so a client cannot choose the ID of another one.
+        client_id = str(connection.id)
 
-    def _handle_message(self, raw_message: str | bytes) -> dict[str, Any]:
+        try:
+            with contextlib.suppress(websockets.exceptions.ConnectionClosed):
+                await connection.send(json.dumps({'clientId': client_id}))
+                self._connections[client_id] = connection
+
+                async for raw_message in connection:
+                    response = self._handle_message(raw_message, client_id)
+                    await connection.send(json.dumps(response))
+        finally:
+            self._connections.pop(client_id, None)
+
+    def _handle_message(self, raw_message: str | bytes, client_id: str) -> dict[str, Any]:
         """Call the listeners of the event in the message; return the answer for the sender."""
         try:
             message = ExternalEventMessage.model_validate_json(raw_message)
@@ -323,16 +363,25 @@ class ExternalEventListener:
 
         for listener in listeners:
             task_name = f'Task-external-event-{message.name}'
-            listener_task = asyncio.create_task(self._call_listener(message, listener), name=task_name)
+            listener_coroutine = self._call_listener(message, listener, client_id)
+            listener_task = asyncio.create_task(listener_coroutine, name=task_name)
             self._listener_tasks.add(listener_task)
             listener_task.add_done_callback(self._listener_tasks.discard)
 
         return {'accepted': True}
 
     @staticmethod
-    async def _call_listener(message: ExternalEventMessage, listener: EventListener[Any]) -> None:
-        takes_event_data = len(inspect.signature(listener).parameters) > 0
-        listener_args = (message.data,) if takes_event_data else ()
+    async def _call_listener(message: ExternalEventMessage, listener: ExternalEventCallback, client_id: str) -> None:
+        available_args = (message.data, client_id)
+        parameters = inspect.signature(listener).parameters.values()
+
+        if any(parameter.kind is inspect.Parameter.VAR_POSITIONAL for parameter in parameters):
+            listener_args = available_args
+        else:
+            positional_kinds = (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+            positional_count = sum(parameter.kind in positional_kinds for parameter in parameters)
+            listener_args = available_args[:positional_count]
+
         listener_function = cast('Callable[..., Any]', listener)
 
         try:

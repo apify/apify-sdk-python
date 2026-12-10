@@ -63,7 +63,7 @@ from apify._proxy_configuration import ProxyConfiguration
 from apify._utils import docs_group, docs_name, ensure_context, get_system_info, is_running_in_ipython
 from apify._webhook import to_client_representations
 from apify.events import ApifyEventManager, EventManager, ExternalEventListener, LocalEventManager
-from apify.events._external_event_listener import EXTERNAL_EVENTS_TOKEN_KEY
+from apify.events._external_event_listener import EXTERNAL_EVENTS_TOKEN_KEY, ExternalEventCallback
 from apify.log import _configure_logging, logger
 from apify.storage_clients import ApifyStorageClient, SmartApifyStorageClient
 from apify.storage_clients._file_system import ApifyFileSystemStorageClient
@@ -1138,10 +1138,10 @@ class _ActorType:
     @overload
     def on(self, event_name: Event, listener: EventListener[None]) -> EventListener[Any]: ...
     @overload
-    def on(self, event_name: str, listener: EventListener[Any]) -> EventListener[Any]: ...
+    def on(self, event_name: str, listener: ExternalEventCallback) -> ExternalEventCallback: ...
 
     @_ensure_context
-    def on(self, event_name: Event | str, listener: EventListener[Any]) -> EventListener[Any]:
+    def on(self, event_name: Event | str, listener: Callable[..., Any]) -> Callable[..., Any]:
         """Add an event listener to the Actor's event manager.
 
         The following events can be emitted:
@@ -1163,7 +1163,8 @@ class _ActorType:
 
         Any other name is a custom external event, sent to the Actor run from the outside. The first listener of
         such an event starts a websocket server on the web server port of the Actor, see
-        `Actor.external_event_listener`. External events are experimental, so their behavior and interface may change
+        `Actor.external_event_listener`. Its listener can take the ID of the client that sent the event as the second
+        argument. External events are experimental, so their behavior and interface may change
         in future versions.
 
         Args:
@@ -1189,7 +1190,7 @@ class _ActorType:
     @overload
     def off(self, event_name: Event, listener: EventListener[None]) -> None: ...
     @overload
-    def off(self, event_name: str, listener: EventListener[Any] | None = None) -> None: ...
+    def off(self, event_name: str, listener: ExternalEventCallback | None = None) -> None: ...
 
     @_ensure_context
     def off(self, event_name: Event | str, listener: Callable | None = None) -> None:
