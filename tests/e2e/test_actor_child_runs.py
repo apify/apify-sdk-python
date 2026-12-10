@@ -131,59 +131,40 @@ async def test_named_child_run_is_aborted_with_parent(
 
 async def test_child_run_log_redirect_continues_after_resurrection(
     make_actor: MakeActorFunction,
-    run_actor: RunActorFunction,
     apify_client_async: ApifyClientAsync,
 ) -> None:
     """A resurrected parent redirects each log line of its child run exactly once, also the ones it was not up for."""
-    line_count = 10
+    line_count = 20
 
     async def main() -> None:
-        import contextlib
-        import logging
-        import sys
+        from datetime import timedelta
 
         async with Actor:
             actor_input = (await Actor.get_input()) or {}
             if actor_input.get('is_child') is True:
-                for number in range(1, 11):
+                for number in range(1, 21):
                     Actor.log.info(f'child-line-{number:02d}')
                     await asyncio.sleep(1)
                 return
 
             actor_id = Actor.configuration.actor_id or ''
             is_resurrected = bool(await Actor.child_runs())
-
-            redirect_logger = logging.getLogger('child-run-log')
-            redirect_logger.setLevel(logging.INFO)
-            redirect_logger.addHandler(logging.StreamHandler(sys.stdout))
-            call_coroutine = Actor.call(
-                actor_id=actor_id, run_input={'is_child': True}, run_name='child', logger=redirect_logger
-            )
-            call = asyncio.create_task(call_coroutine)
-
-            class StopCallOnChildLine(logging.Handler):
-                def emit(self, record: logging.LogRecord) -> None:
-                    if 'child-line-' in record.getMessage():
-                        call.cancel()
-
-            # The first process of the parent finishes once it redirected the first log line of the child run.
-            if not is_resurrected:
-                redirect_logger.addHandler(StopCallOnChildLine())
-            with contextlib.suppress(asyncio.CancelledError):
-                await call
+            # The first process of the parent finishes while the child run still logs.
+            wait = None if is_resurrected else timedelta(seconds=10)
+            await Actor.call(actor_id=actor_id, run_input={'is_child': True}, run_name='child', wait=wait)
 
     actor = await make_actor(label='child-run-log-resurrect', main_func=main)
-    stopped_run = await run_actor(actor)
+    parent_run = await actor.start()
+    parent_run_client = apify_client_async.run(parent_run.id)
+    stopped_run = await parent_run_client.wait_for_finish(wait_duration=timedelta(seconds=300))
+    assert stopped_run is not None
     assert stopped_run.status == 'SUCCEEDED'
-    parent_run_client = apify_client_async.run(stopped_run.id)
     log_before_resurrection = await parent_run_client.log().get() or ''
     assert 'child-line-01' in log_before_resurrection
-    # The parent finished before the child run logged its last line.
     assert f'child-line-{line_count:02d}' not in log_before_resurrection
 
-    # The child run goes on, and nothing redirects its log.
-    await asyncio.sleep(line_count)
-
+    # The child run went on while the parent was exiting, and nothing redirected its log. The redirect ends several
+    # seconds before the parent run is finished, so no extra wait is needed.
     await parent_run_client.resurrect()
     resurrected_run = await parent_run_client.wait_for_finish(wait_duration=timedelta(seconds=300))
     assert resurrected_run is not None
