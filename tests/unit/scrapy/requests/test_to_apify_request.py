@@ -248,7 +248,7 @@ def test_redirected_request_does_not_inherit_the_parents_unique_key(spider: Spid
 @pytest.mark.parametrize(
     'changes',
     [
-        pytest.param({'method': 'POST', 'body': b'page=2'}, id='method and body'),
+        pytest.param({'method': 'POST', 'body': b'page=2'}, id='method-and-body'),
         pytest.param({'body': b'page=2'}, id='body'),
         pytest.param({'method': 'HEAD'}, id='method'),
     ],

@@ -27,8 +27,8 @@ def test_ipython_detection_when_active() -> None:
 @pytest.mark.parametrize(
     'ipython_running',
     [
-        pytest.param(True, id='in_ipython'),
-        pytest.param(False, id='not_in_ipython'),
+        pytest.param(True, id='in-ipython'),
+        pytest.param(False, id='not-in-ipython'),
     ],
 )
 def test_get_system_info_ipython_flag(*, ipython_running: bool) -> None:

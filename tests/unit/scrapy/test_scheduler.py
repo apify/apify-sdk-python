@@ -374,8 +374,8 @@ def test_has_pending_requests_waits_for_the_non_blocking_updates(
 @pytest.mark.parametrize(
     'busy_kwarg',
     [
-        pytest.param('downloader_busy', id='busy in the downloader'),
-        pytest.param('scraper_busy', id='busy in the scraper slot'),
+        pytest.param('downloader_busy', id='busy-in-the-downloader'),
+        pytest.param('scraper_busy', id='busy-in-the-scraper-slot'),
     ],
 )
 def test_close_reclaims_requests_scrapy_never_finished(

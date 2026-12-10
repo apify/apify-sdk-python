@@ -358,16 +358,16 @@ def test_open_spider_closes_async_thread_when_open_kvs_fails(monkeypatch: pytest
 @pytest.mark.parametrize(
     ('spider_name', 'expected'),
     [
-        ('test', 'httpcache-test'),
-        ('123', 'httpcache-123'),
-        ('test-spider', 'httpcache-test-spider'),
-        ('test_spider', 'httpcache-test-spider'),
-        ('test spider', 'httpcache-test-spider'),
-        ('test👻spider', 'httpcache-test-spider'),
-        ('test@spider', 'httpcache-test-spider'),
-        ('   test   spider   ', 'httpcache-test-spider'),
-        ('testspider.com', 'httpcache-testspider-com'),
-        ('t' * 100, 'httpcache-tttttttttttttttttttttttttttttttttttttttttttttttttt'),
+        pytest.param('test', 'httpcache-test', id='simple'),
+        pytest.param('123', 'httpcache-123', id='digits'),
+        pytest.param('test-spider', 'httpcache-test-spider', id='hyphen'),
+        pytest.param('test_spider', 'httpcache-test-spider', id='underscore'),
+        pytest.param('test spider', 'httpcache-test-spider', id='space'),
+        pytest.param('test👻spider', 'httpcache-test-spider', id='emoji'),
+        pytest.param('test@spider', 'httpcache-test-spider', id='special-char'),
+        pytest.param('   test   spider   ', 'httpcache-test-spider', id='extra-whitespace'),
+        pytest.param('testspider.com', 'httpcache-testspider-com', id='dot'),
+        pytest.param('t' * 100, 'httpcache-tttttttttttttttttttttttttttttttttttttttttttttttttt', id='too-long'),
     ],
 )
 def test_get_kvs_name(spider_name: str, expected: str) -> None:
@@ -378,9 +378,9 @@ def test_get_kvs_name(spider_name: str, expected: str) -> None:
 @pytest.mark.parametrize(
     ('spider_name'),
     [
-        '',
-        '-',
-        '-@-/-',
+        pytest.param('', id='empty'),
+        pytest.param('-', id='hyphen-only'),
+        pytest.param('-@-/-', id='special-chars-only'),
     ],
 )
 def test_get_kvs_name_raises(spider_name: str) -> None:

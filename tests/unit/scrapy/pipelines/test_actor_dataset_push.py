@@ -36,23 +36,31 @@ class ItemTestCase:
 @pytest.mark.parametrize(
     'tc',
     [
-        ItemTestCase(
-            item=DummyItem(a='string', b=123, c=False),
-            item_dict={'a': 'string', 'b': 123, 'c': False},
-            expected_exception=None,
+        pytest.param(
+            ItemTestCase(
+                item=DummyItem(a='string', b=123, c=False),
+                item_dict={'a': 'string', 'b': 123, 'c': False},
+                expected_exception=None,
+            ),
+            id='dummy-item-with-valid-data',
         ),
-        ItemTestCase(
-            item=TitleItem(url='https://example.com', title='Example'),
-            item_dict={'url': 'https://example.com', 'title': 'Example'},
-            expected_exception=None,
+        pytest.param(
+            ItemTestCase(
+                item=TitleItem(url='https://example.com', title='Example'),
+                item_dict={'url': 'https://example.com', 'title': 'Example'},
+                expected_exception=None,
+            ),
+            id='title-item-with-valid-data',
         ),
-        ItemTestCase(
-            item=None,  # ty: ignore[invalid-argument-type]
-            item_dict={},
-            expected_exception=TypeError,
+        pytest.param(
+            ItemTestCase(
+                item=None,  # ty: ignore[invalid-argument-type]
+                item_dict={},
+                expected_exception=TypeError,
+            ),
+            id='none-item-raises-type-error',
         ),
     ],
-    ids=['dummy_item_with_valid_data', 'title_item_with_valid_data', 'none_item_raises_type_error'],
 )
 async def test_process_item(
     monkeypatch: pytest.MonkeyPatch,
