@@ -347,7 +347,7 @@ async def test_concurrent_first_named_starts_share_one_registry(
 
 
 async def test_named_call_waits_for_reattached_run(apify_client_async_patcher: ApifyClientAsyncPatcher) -> None:
-    """A named call waits for the reattached run and streams only its new log lines."""
+    """A named call waits for the reattached run, and streams the whole log of a run whose log was not redirected."""
     streamed_log = MagicMock(last_redirected_at=None)
     get_streamed_log = Mock(return_value=streamed_log)
     apify_client_async_patcher.patch('run', 'get', return_value=make_run('old-run', 'RUNNING'))
@@ -357,11 +357,10 @@ async def test_named_call_waits_for_reattached_run(apify_client_async_patcher: A
 
     async with Actor:
         await record_child_run('scrape-eu', 'old-run')
-        called_at = datetime.now(tz=UTC)
         run = await Actor.call('some-actor', run_name='scrape-eu')
 
     assert run.status == 'SUCCEEDED'
-    assert get_streamed_log.call_args.kwargs['since'] >= called_at
+    assert get_streamed_log.call_args.kwargs['since'] is None
     streamed_log.__aenter__.assert_awaited_once()
 
 

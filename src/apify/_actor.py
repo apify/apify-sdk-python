@@ -1461,7 +1461,7 @@ class _ActorType:
                 will redirect logs to the provided logger. The timestamp of the last redirected log message is recorded
                 with the run in the child run registry, and a later call that returns the recorded run, e.g. after
                 a migration, continues the redirect 1 ms after it. A recorded run whose log was not redirected yet gets
-                only its new log messages redirected.
+                its whole log redirected.
             run_name: Optional name of the child run, unique within this Actor run. Every child run is recorded in the
                 child run registry, and a later call with the same name returns the run recorded under it, also after a
                 migration, reboot or resurrection of this Actor. The recorded run is returned in whatever status it is
@@ -1508,7 +1508,7 @@ class _ActorType:
 
         actor_client = client.actor(actor_id)
         sent_input, wait_for_resources = resendable_run_input(run_input, wait_for_resources=wait_for_resources)
-        started_run, key, is_new = await self._start_child_run(
+        started_run, key, _ = await self._start_child_run(
             run_name=run_name,
             client=client,
             timeout=timeout,
@@ -1537,9 +1537,7 @@ class _ActorType:
             abort_with_parent=abort_with_parent,
             wait_for_resources=wait_for_resources,
         )
-        run = await self._wait_for_child_run(
-            key, client.run(started_run.id), started_run, wait=wait, logger=logger, is_new=is_new
-        )
+        run = await self._wait_for_child_run(key, client.run(started_run.id), started_run, wait=wait, logger=logger)
 
         if run is None:
             raise RuntimeError(f'Failed to call Actor with ID "{actor_id}".')
@@ -1645,30 +1643,27 @@ class _ActorType:
         *,
         wait: timedelta | None,
         logger: logging.Logger | Literal['default'] | None,
-        is_new: bool,
     ) -> Run | None:
         if run.status in TERMINAL_RUN_STATUSES:
             return run
 
-        finished_run = await self._wait_for_run(key, run_client, wait=wait, logger=logger, is_new=is_new)
+        finished_run = await self._wait_for_run(key, run_client, wait=wait, logger=logger)
 
         if key is not None and finished_run is not None:
             await self._child_run_registry.update(key, finished_run)
         return finished_run
 
-    def _redirect_log_since(self, key: str | None, run_id: str, *, is_new: bool) -> datetime | None:
+    def _redirect_log_since(self, key: str | None, run_id: str) -> datetime | None:
         """Return the time to redirect the log of a child run from, or `None` for its whole log.
 
         The log of a run whose log an earlier call redirected, e.g. in an earlier process of this Actor run, continues
-        after the last redirected message. Any other run recorded by an earlier call gets only its new log lines.
+        after the last redirected message.
         """
-        if is_new:
+        if key is None:
             return None
-        last_redirected_at = None
-        if key is not None:
-            last_redirected_at = self._child_run_registry.last_redirected_log_at(key, run_id)
+        last_redirected_at = self._child_run_registry.last_redirected_log_at(key, run_id)
         if last_redirected_at is None:
-            return datetime.now(tz=UTC)
+            return None
         # Log timestamps have millisecond precision, and `since` includes the messages logged at that time.
         return last_redirected_at + timedelta(milliseconds=1)
 
@@ -1679,7 +1674,6 @@ class _ActorType:
         *,
         wait: timedelta | None,
         logger: logging.Logger | Literal['default'] | None,
-        is_new: bool,
     ) -> Run | None:
         """Wait for a run to finish, and redirect its log and status messages to `logger` meanwhile.
 
@@ -1695,7 +1689,7 @@ class _ActorType:
         self._runs_with_redirected_log.add(run_id)
         try:
             to_logger = None if logger == 'default' else logger
-            since = self._redirect_log_since(key, run_id, is_new=is_new)
+            since = self._redirect_log_since(key, run_id)
             try:
                 status_redirector = await run_client.get_status_message_watcher(to_logger=to_logger)
                 streamed_log = await run_client.get_streamed_log(to_logger=to_logger, since=since)
@@ -1889,8 +1883,7 @@ class _ActorType:
                 the run finishes or `wait` runs out, since the redirect waits that long for the last status message
                 of the run. The timestamp of the last redirected log message is recorded with the run in the child run
                 registry, and a later call that returns the recorded run, e.g. after a migration, continues the redirect
-                1 ms after it. A recorded run whose log was not redirected yet gets only its new log messages
-                redirected.
+                1 ms after it. A recorded run whose log was not redirected yet gets its whole log redirected.
             run_name: Optional name of the child run, unique within this Actor run. Every child run is recorded in the
                 child run registry, and a later call with the same name returns the run recorded under it, also after a
                 migration, reboot or resurrection of this Actor. The recorded run is returned in whatever status it is
@@ -1935,7 +1928,7 @@ class _ActorType:
         client_webhooks = to_client_representations(webhooks)
 
         task_client = client.task(task_id)
-        started_run, key, is_new = await self._start_child_run(
+        started_run, key, _ = await self._start_child_run(
             run_name=run_name,
             client=client,
             timeout=timeout,
@@ -1957,9 +1950,7 @@ class _ActorType:
             abort_with_parent=abort_with_parent,
             wait_for_resources=wait_for_resources,
         )
-        run = await self._wait_for_child_run(
-            key, client.run(started_run.id), started_run, wait=wait, logger=logger, is_new=is_new
-        )
+        run = await self._wait_for_child_run(key, client.run(started_run.id), started_run, wait=wait, logger=logger)
 
         if run is None:
             raise RuntimeError(f'Failed to call Task with ID "{task_id}".')
