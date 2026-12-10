@@ -131,6 +131,7 @@ async def test_named_child_run_is_aborted_with_parent(
 
 async def test_child_run_log_redirect_continues_after_resurrection(
     make_actor: MakeActorFunction,
+    run_actor: RunActorFunction,
     apify_client_async: ApifyClientAsync,
 ) -> None:
     """A resurrected parent redirects each log line of its child run exactly once, also the ones it was not up for."""
@@ -138,8 +139,8 @@ async def test_child_run_log_redirect_continues_after_resurrection(
 
     async def main() -> None:
         import contextlib
-
-        from apify import Event
+        import logging
+        import sys
 
         async with Actor:
             actor_input = (await Actor.get_input()) or {}
@@ -150,37 +151,38 @@ async def test_child_run_log_redirect_continues_after_resurrection(
                 return
 
             actor_id = Actor.configuration.actor_id or ''
-            call = asyncio.create_task(Actor.call(actor_id=actor_id, run_input={'is_child': True}, run_name='child'))
+            is_resurrected = bool(await Actor.child_runs())
 
-            def stop_call(_: object) -> None:
-                call.cancel()
+            redirect_logger = logging.getLogger('child-run-log')
+            redirect_logger.setLevel(logging.INFO)
+            redirect_logger.addHandler(logging.StreamHandler(sys.stdout))
+            call_coroutine = Actor.call(
+                actor_id=actor_id, run_input={'is_child': True}, run_name='child', logger=redirect_logger
+            )
+            call = asyncio.create_task(call_coroutine)
 
-            # The platform kills a gracefully aborted run only after 30 s, so the parent stops on its own.
-            Actor.on(Event.ABORTING, stop_call)
+            class StopCallOnChildLine(logging.Handler):
+                def emit(self, record: logging.LogRecord) -> None:
+                    if 'child-line-' in record.getMessage():
+                        call.cancel()
+
+            # The first process of the parent finishes once it redirected the first log line of the child run.
+            if not is_resurrected:
+                redirect_logger.addHandler(StopCallOnChildLine())
             with contextlib.suppress(asyncio.CancelledError):
                 await call
 
     actor = await make_actor(label='child-run-log-resurrect', main_func=main)
-    parent_run = await actor.start()
-    parent_run_client = apify_client_async.run(parent_run.id)
-
-    # Wait for the parent to redirect the first log line of the child run.
-    for _ in range(120):
-        parent_log = await parent_run_client.log().get() or ''
-        if 'child-line-' in parent_log:
-            break
-        await asyncio.sleep(0.5)
-    else:
-        raise AssertionError('The parent run did not redirect the log of the child run in time.')
-
-    await parent_run_client.abort(gracefully=True)
-    aborted_run = await parent_run_client.wait_for_finish(wait_duration=timedelta(seconds=60))
-    assert aborted_run is not None
-    assert aborted_run.status == 'ABORTED'
+    stopped_run = await run_actor(actor)
+    assert stopped_run.status == 'SUCCEEDED'
+    parent_run_client = apify_client_async.run(stopped_run.id)
     log_before_resurrection = await parent_run_client.log().get() or ''
+    assert 'child-line-01' in log_before_resurrection
+    # The parent finished before the child run logged its last line.
+    assert f'child-line-{line_count:02d}' not in log_before_resurrection
 
     # The child run goes on, and nothing redirects its log.
-    await asyncio.sleep(5)
+    await asyncio.sleep(line_count)
 
     await parent_run_client.resurrect()
     resurrected_run = await parent_run_client.wait_for_finish(wait_duration=timedelta(seconds=300))
@@ -190,5 +192,3 @@ async def test_child_run_log_redirect_continues_after_resurrection(
     parent_log = await parent_run_client.log().get() or ''
     line_counts = {number: parent_log.count(f'child-line-{number:02d}') for number in range(1, line_count + 1)}
     assert line_counts == dict.fromkeys(range(1, line_count + 1), 1), parent_log
-    # The parent was aborted before the child run logged its last line.
-    assert f'child-line-{line_count:02d}' not in log_before_resurrection
