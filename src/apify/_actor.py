@@ -97,8 +97,6 @@ MainReturnType = TypeVar('MainReturnType')
 _ensure_context = ensure_context('_active')
 
 
-# Python deduplicates warnings per calling line, so the cache on each helper below keeps its warning to a single one per
-# process.
 @cache
 def _warn_child_runs_experimental() -> None:
     warnings.warn(
