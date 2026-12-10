@@ -14,6 +14,7 @@ All notable changes to this project will be documented in this file.
 - Abort marked child runs when the parent aborts or exits ([#1250](https://github.com/apify/apify-sdk-python/pull/1250)) ([40ec157](https://github.com/apify/apify-sdk-python/commit/40ec15777781721cf1434ef20d12d62c26305567)) by [@vdusek](https://github.com/vdusek), closes [#1128](https://github.com/apify/apify-sdk-python/issues/1128)
 - Add a concurrency limit for child runs ([#1154](https://github.com/apify/apify-sdk-python/pull/1154)) ([bb757ab](https://github.com/apify/apify-sdk-python/commit/bb757ab8ab367433485479dc2778767f69adecf9)) by [@vdusek](https://github.com/vdusek), closes [#1138](https://github.com/apify/apify-sdk-python/issues/1138)
 - Add `wait_for_resources` to the methods that start a run ([#1273](https://github.com/apify/apify-sdk-python/pull/1273)) ([f04f07b](https://github.com/apify/apify-sdk-python/commit/f04f07b6ef2981063d75eea17b0838c9932c3c2c)) by [@vdusek](https://github.com/vdusek)
+- Validate the format of `run_name` ([#1292](https://github.com/apify/apify-sdk-python/pull/1292)) ([763450e](https://github.com/apify/apify-sdk-python/commit/763450e5ff005b711685f2e3f9e8cc8a9d7194df)) by [@vdusek](https://github.com/vdusek)
 
 ### 🐛 Bug Fixes
 
@@ -24,6 +25,7 @@ All notable changes to this project will be documented in this file.
 - Let the platform enforce the pay-per-event charge limit ([#1307](https://github.com/apify/apify-sdk-python/pull/1307)) ([b781787](https://github.com/apify/apify-sdk-python/commit/b781787e9d1d1328fb80553bb302a1c11f4eba6a)) by [@Pijukatel](https://github.com/Pijukatel)
 - Wait for child run starts before reboot, metamorph or exit ([#1272](https://github.com/apify/apify-sdk-python/pull/1272)) ([0fab0d3](https://github.com/apify/apify-sdk-python/commit/0fab0d3c08b89d2c48c4fc5617dde62f47ae891e)) by [@vdusek](https://github.com/vdusek), closes [#1127](https://github.com/apify/apify-sdk-python/issues/1127)
 - Correct the Actor input type of `run_input` ([#1298](https://github.com/apify/apify-sdk-python/pull/1298)) ([84aee66](https://github.com/apify/apify-sdk-python/commit/84aee66443d349fee037655c368b2970cb48a480)) by [@vdusek](https://github.com/vdusek)
+- Use `since` instead of deprecated `from_start` for run logs ([#1318](https://github.com/apify/apify-sdk-python/pull/1318)) ([c75e84c](https://github.com/apify/apify-sdk-python/commit/c75e84ca0edcbe7beccbdf6eb40f3ef48682424c)) by [@vdusek](https://github.com/vdusek)
 
 <!-- git-cliff-unreleased-end -->
 
