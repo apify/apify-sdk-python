@@ -38,6 +38,7 @@ from apify._charging import (
     charge_lock_if_charging,
 )
 from apify._child_runs import (
+    RUN_NAME_PATTERN,
     STARTS_IN_FLIGHT_TIMEOUT_SECS,
     TERMINAL_RUN_STATUSES,
     ChildRunRegistry,
@@ -1244,8 +1245,9 @@ class _ActorType:
                 `webhooks` raises a `ValueError`. An input that is not sent as JSON is not checked, and a warning is
                 logged. With `Configuration.auto_memoize_child_runs`, a call without `run_name` gets an implicit run
                 name derived from these same values, so an identical call returns the recorded run, and an input that is
-                not sent as JSON raises a `TypeError`. It raises a `ValueError` with child run tracking off. Named child
-                runs are experimental, so their behavior and interface may change in future versions.
+                not sent as JSON raises a `TypeError`. `run_name` must have 1 to 63 ASCII letters, digits, hyphens or
+                underscores, or it raises a `ValueError`. It also raises a `ValueError` with child run tracking off.
+                Named child runs are experimental, so their behavior and interface may change in future versions.
             abort_with_parent: If true, the child run is gracefully aborted when this Actor run receives the `ABORTING`
                 event, or exits with any exit code (`Actor.exit()`, `Actor.fail()`, or leaving `async with Actor`, also
                 with an exception), also after a migration, reboot or resurrection. A forced abort, a timeout, an
@@ -1465,8 +1467,9 @@ class _ActorType:
                 `webhooks` raises a `ValueError`. An input that is not sent as JSON is not checked, and a warning is
                 logged. With `Configuration.auto_memoize_child_runs`, a call without `run_name` gets an implicit run
                 name derived from these same values, so an identical call returns the recorded run, and an input that is
-                not sent as JSON raises a `TypeError`. It raises a `ValueError` with child run tracking off. Named child
-                runs are experimental, so their behavior and interface may change in future versions.
+                not sent as JSON raises a `TypeError`. `run_name` must have 1 to 63 ASCII letters, digits, hyphens or
+                underscores, or it raises a `ValueError`. It also raises a `ValueError` with child run tracking off.
+                Named child runs are experimental, so their behavior and interface may change in future versions.
             abort_with_parent: If true, the child run is gracefully aborted when this Actor run receives the `ABORTING`
                 event, or exits with any exit code (`Actor.exit()`, `Actor.fail()`, or leaving `async with Actor`, also
                 with an exception), also after a migration, reboot or resurrection. A forced abort, a timeout, an
@@ -1547,9 +1550,13 @@ class _ActorType:
         """Validate the child run options of `start`, `call`, `start_task` and `call_task`.
 
         Raises:
-            ValueError: If an option needs child run tracking and it is off, or `abort_with_parent` comes with a
-                `token`.
+            ValueError: If `run_name` has an invalid format, an option needs child run tracking and it is off, or
+                `abort_with_parent` comes with a `token`.
         """
+        if run_name is not None and not RUN_NAME_PATTERN.fullmatch(run_name):
+            raise ValueError(
+                f'`run_name` must have 1 to 63 ASCII letters, digits, hyphens or underscores, got {run_name!r}.'
+            )
         if not self._child_run_registry.is_enabled and (run_name is not None or abort_with_parent):
             raise ValueError(
                 '`run_name` and `abort_with_parent` need child run tracking, which is turned off with '
@@ -1736,8 +1743,9 @@ class _ActorType:
                 `webhooks` raises a `ValueError`. An input that is not sent as JSON is not checked, and a warning is
                 logged. With `Configuration.auto_memoize_child_runs`, a call without `run_name` gets an implicit run
                 name derived from these same values, so an identical call returns the recorded run, and an input that is
-                not sent as JSON raises a `TypeError`. It raises a `ValueError` with child run tracking off. Named child
-                runs are experimental, so their behavior and interface may change in future versions.
+                not sent as JSON raises a `TypeError`. `run_name` must have 1 to 63 ASCII letters, digits, hyphens or
+                underscores, or it raises a `ValueError`. It also raises a `ValueError` with child run tracking off.
+                Named child runs are experimental, so their behavior and interface may change in future versions.
             abort_with_parent: If true, the child run is gracefully aborted when this Actor run receives the `ABORTING`
                 event, or exits with any exit code (`Actor.exit()`, `Actor.fail()`, or leaving `async with Actor`, also
                 with an exception), also after a migration, reboot or resurrection. A forced abort, a timeout, an
@@ -1854,8 +1862,9 @@ class _ActorType:
                 `webhooks` raises a `ValueError`. An input that is not sent as JSON is not checked, and a warning is
                 logged. With `Configuration.auto_memoize_child_runs`, a call without `run_name` gets an implicit run
                 name derived from these same values, so an identical call returns the recorded run, and an input that is
-                not sent as JSON raises a `TypeError`. It raises a `ValueError` with child run tracking off. Named child
-                runs are experimental, so their behavior and interface may change in future versions.
+                not sent as JSON raises a `TypeError`. `run_name` must have 1 to 63 ASCII letters, digits, hyphens or
+                underscores, or it raises a `ValueError`. It also raises a `ValueError` with child run tracking off.
+                Named child runs are experimental, so their behavior and interface may change in future versions.
             abort_with_parent: If true, the child run is gracefully aborted when this Actor run receives the `ABORTING`
                 event, or exits with any exit code (`Actor.exit()`, `Actor.fail()`, or leaving `async with Actor`, also
                 with an exception), also after a migration, reboot or resurrection. A forced abort, a timeout, an

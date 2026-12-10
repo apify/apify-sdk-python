@@ -1778,6 +1778,60 @@ async def test_tracking_off_starts_runs_without_recording_them(
 
 
 @pytest.mark.parametrize(
+    'run_name',
+    [
+        pytest.param('', id='empty'),
+        pytest.param('a' * 64, id='too long'),
+        pytest.param('scrape.eu', id='dot'),
+        pytest.param('scrape eu', id='space'),
+        pytest.param('scrape/eu', id='slash'),
+        pytest.param('scrape:eu', id='colon'),
+        pytest.param('scrape\n', id='trailing newline'),
+        pytest.param('scrape-\u00e9u', id='non-ASCII letter'),
+    ],
+)
+@pytest.mark.parametrize(
+    ('method', 'resource'),
+    [
+        pytest.param('start', 'actor', id='start'),
+        pytest.param('call', 'actor', id='call'),
+        pytest.param('start_task', 'task', id='start task'),
+        pytest.param('call_task', 'task', id='call task'),
+    ],
+)
+async def test_invalid_run_name_is_rejected(
+    apify_client_async_patcher: ApifyClientAsyncPatcher, method: str, resource: str, run_name: str
+) -> None:
+    """A `run_name` outside 1 to 63 ASCII letters, digits, hyphens or underscores raises and starts no run."""
+    apify_client_async_patcher.patch(resource, 'start', return_value=make_run('new-run', 'READY'))
+
+    async with Actor:
+        with pytest.raises(ValueError, match='`run_name` must have 1 to 63'):
+            await getattr(Actor, method)('some-id', run_name=run_name)
+
+    assert apify_client_async_patcher.calls[resource]['start'] == []
+
+
+@pytest.mark.parametrize(
+    'run_name',
+    [
+        pytest.param('a', id='one character'),
+        pytest.param('a' * 63, id='63 characters'),
+        pytest.param('Scrape_EU-2', id='letters digits hyphen underscore'),
+    ],
+)
+async def test_valid_run_name_is_accepted(apify_client_async_patcher: ApifyClientAsyncPatcher, run_name: str) -> None:
+    """A `run_name` of 1 to 63 ASCII letters, digits, hyphens or underscores starts a run recorded under that name."""
+    apify_client_async_patcher.patch('actor', 'start', return_value=make_run('new-run', 'READY'))
+
+    async with Actor:
+        await Actor.start('some-actor', run_name=run_name)
+        keys = registry_keys()
+
+    assert keys == [name_key(run_name)]
+
+
+@pytest.mark.parametrize(
     'kwargs',
     [
         pytest.param({'run_name': 'scrape-eu'}, id='run name'),
@@ -1896,7 +1950,7 @@ async def test_implicit_run_name_returns_run_of_identical_call(
     checksum = checksum_request(actor_id='some-actor', run_input={'q': 1}, options={'build': 'beta'})
     assert first.id == second.id == 'new-run'
     assert len(apify_client_async_patcher.calls['actor']['start']) == 1
-    assert keys == [f'implicit:{checksum}']
+    assert keys == [f'implicit:{checksum[:63]}']
 
 
 @pytest.mark.parametrize(
@@ -1958,7 +2012,7 @@ async def test_implicit_run_name_resolves_run_recorded_by_earlier_process(
 
     async with Actor:
         kvs = await Actor.open_key_value_store()
-        await kvs.set_value(CHILD_RUNS_KEY, stored_registry(runs={f'implicit:{checksum}': record}))
+        await kvs.set_value(CHILD_RUNS_KEY, stored_registry(runs={f'implicit:{checksum[:63]}': record}))
 
     async with Actor:
         run = await Actor.start('some-actor', {'q': 1})
@@ -1981,7 +2035,7 @@ async def test_implicit_run_name_of_task_call_waits_for_recorded_run(
 
     async with Actor:
         kvs = await Actor.open_key_value_store()
-        await kvs.set_value(CHILD_RUNS_KEY, stored_registry(runs={f'implicit:{checksum}': record}))
+        await kvs.set_value(CHILD_RUNS_KEY, stored_registry(runs={f'implicit:{checksum[:63]}': record}))
 
     async with Actor:
         run = await Actor.call_task('some-task', {'q': 1}, logger=None)
