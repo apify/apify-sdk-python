@@ -265,9 +265,20 @@ async def test_external_events_are_received_over_websocket(
     async def main() -> None:
         from typing import Any
 
+        received_count = 0
+
         async def print_event(data: Any) -> None:
+            nonlocal received_count
+            received_count += 1
             print(f'Received external event: {data}', flush=True)
-            Actor.external_event_listener.emit('echo', data)
+
+            # Answer with data only the Actor knows, so the client provably gets it from the run.
+            reply = {
+                'received': data,
+                'received_count': received_count,
+                'run_id': Actor.configuration.actor_run_id,
+            }
+            Actor.external_event_listener.emit('reply', reply)
 
         async with Actor:
             Actor.on('message', print_event)
@@ -293,15 +304,17 @@ async def test_external_events_are_received_over_websocket(
     assert 'Waiting for external events' in log, f'The run did not start waiting in time:\n{log}'
 
     event_texts = ['first custom event', 'second custom event', 'third custom event']
-    echoed_events = list[ExternalEventMessage]()
+    replies = list[ExternalEventMessage]()
 
     async with await ExternalEventClient.for_run(run.id, apify_client=apify_client_async) as client:
         for event_text in event_texts:
             await client.send('message', event_text)
-            echoed_events.append(await client.receive())
+            replies.append(await client.receive())
 
-    assert [event.name for event in echoed_events] == ['echo', 'echo', 'echo']
-    assert [event.data for event in echoed_events] == event_texts
+    assert [reply.name for reply in replies] == ['reply', 'reply', 'reply']
+    assert [reply.data['received'] for reply in replies] == event_texts
+    assert [reply.data['received_count'] for reply in replies] == [1, 2, 3]
+    assert [reply.data['run_id'] for reply in replies] == [run.id, run.id, run.id]
 
     await run_client.abort()
     run_result = await run_client.wait_for_finish(wait_duration=timedelta(seconds=600))
