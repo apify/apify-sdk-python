@@ -8,7 +8,7 @@ import warnings
 from contextlib import AsyncExitStack, ExitStack
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
-from functools import cached_property, partial
+from functools import cache, cached_property, partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast, overload
 
@@ -97,16 +97,9 @@ MainReturnType = TypeVar('MainReturnType')
 _ensure_context = ensure_context('_active')
 
 
-_child_runs_experimental_warned = False
-
-
+# Python deduplicates warnings per calling line, so the cache keeps it to a single warning per process.
+@cache
 def _warn_child_runs_experimental() -> None:
-    # Python deduplicates warnings per calling line, so the process-wide flag keeps it to a single warning in total.
-    global _child_runs_experimental_warned  # noqa: PLW0603
-    if _child_runs_experimental_warned:
-        return
-    _child_runs_experimental_warned = True
-
     warnings.warn(
         'Child run features (`run_name`, `abort_with_parent`, `Actor.child_runs()`, '
         '`Configuration.auto_memoize_child_runs` and `max_concurrent_child_runs`) are experimental. Their behavior and '

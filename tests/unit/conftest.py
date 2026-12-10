@@ -70,7 +70,7 @@ def prepare_test_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Callabl
         apify._actor.Actor._active = False
 
         # The experimental child runs warning is emitted once per process, so let each test see it again.
-        monkeypatch.setattr(apify._actor, '_child_runs_experimental_warned', False)
+        apify._actor._warn_child_runs_experimental.cache_clear()
 
         # Set the environment variable for the local storage directory to the temporary path.
         monkeypatch.setenv(ApifyEnvVars.LOCAL_STORAGE_DIR, str(tmp_path))
