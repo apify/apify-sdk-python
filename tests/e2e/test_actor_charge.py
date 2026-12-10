@@ -6,7 +6,10 @@ from typing import TYPE_CHECKING
 
 import pytest_asyncio
 
+from crawlee._utils.crypto import crypto_random_object_id
+
 from .._utils import poll_until_condition
+from .conftest import CHARGE_PROPAGATION_TIMEOUT
 from apify import Actor
 
 if TYPE_CHECKING:
@@ -136,15 +139,16 @@ async def test_actor_charge_basic(
 ) -> None:
     run = await run_actor(ppe_actor)
 
+    assert run.status == 'SUCCEEDED'
+
     # Refetch until the charged event counts propagate on the platform.
     run = await poll_until_condition(
         partial(_get_run, apify_client_async, run.id),
-        lambda r: r.status == 'SUCCEEDED' and r.charged_event_counts == {'foobar': 4},
-        timeout=30,
+        lambda r: r.charged_event_counts == {'foobar': 4},
+        timeout=CHARGE_PROPAGATION_TIMEOUT,
         poll_interval=1,
     )
 
-    assert run.status == 'SUCCEEDED'
     assert run.charged_event_counts == {'foobar': 4}
 
 
@@ -155,20 +159,21 @@ async def test_actor_charge_limit(
 ) -> None:
     run = await run_actor(ppe_actor, max_total_charge_usd=Decimal('0.2'))
 
-    # The Actor charges 4 events and the budget covers 2, so the SDK charges 3 - one over the budget, which makes
-    # the platform auto-abort the run. The Actor waits for the abort (see `ppe_actor_build`), so the run usually
-    # ends as ABORTED, or as SUCCEEDED when the platform enforces the limit late.
+    # The Actor charges 4 events and the budget covers 2. The SDK sends all 4 to the platform, which bills only the
+    # 2 within the budget and auto-aborts the run. The Actor waits for the abort (see `ppe_actor_build`), so the run
+    # usually ends as ABORTED, or as SUCCEEDED when the platform enforces the limit late.
     assert run.status in ('ABORTED', 'SUCCEEDED')
 
-    # Refetch until the charged event counts propagate on the platform.
+    # Refetch until the charged event counts propagate on the platform. The billed counts can't be checked here: the
+    # test account owns the Actor, and the platform doesn't bill an Actor's owner for its own runs.
     run = await poll_until_condition(
         partial(_get_run, apify_client_async, run.id),
-        lambda r: r.charged_event_counts == {'foobar': 3},
-        timeout=30,
+        lambda r: r.charged_event_counts == {'foobar': 4},
+        timeout=CHARGE_PROPAGATION_TIMEOUT,
         poll_interval=1,
     )
 
-    assert run.charged_event_counts == {'foobar': 3}
+    assert run.charged_event_counts == {'foobar': 4}
 
 
 async def test_actor_push_data_charges_both_events(
@@ -179,22 +184,22 @@ async def test_actor_push_data_charges_both_events(
     """Test that push_data charges both the explicit event and the synthetic apify-default-dataset-item event."""
     run = await run_actor(ppe_push_data_actor)
 
+    assert run.status == 'SUCCEEDED'
+
     expected_counts = {
         'push-item': 5,
         'apify-default-dataset-item': 5,
     }
 
-    # Use a longer timeout for synthetic events like `apify-default-dataset-item`: the platform computes them
-    # from dataset writes asynchronously, so they propagate more slowly than explicit charges (which are
-    # reflected immediately via the charge endpoint).
+    # Refetch until the charged event counts propagate on the platform. The platform computes synthetic events like
+    # `apify-default-dataset-item` from dataset writes asynchronously.
     run = await poll_until_condition(
         partial(_get_run, apify_client_async, run.id),
-        lambda r: r.status == 'SUCCEEDED' and r.charged_event_counts == expected_counts,
-        timeout=120,
+        lambda r: r.charged_event_counts == expected_counts,
+        timeout=CHARGE_PROPAGATION_TIMEOUT,
         poll_interval=1,
     )
 
-    assert run.status == 'SUCCEEDED'
     assert run.charged_event_counts == expected_counts
 
 
@@ -209,20 +214,192 @@ async def test_actor_push_data_combined_budget_limit(
     """
     run = await run_actor(ppe_push_data_actor, max_total_charge_usd=Decimal('0.20'))
 
+    assert run.status == 'SUCCEEDED'
+
     expected_counts = {
         'push-item': 2,
         'apify-default-dataset-item': 2,
     }
 
-    # Use a longer timeout for synthetic events like `apify-default-dataset-item`: the platform computes them
-    # from dataset writes asynchronously, so they propagate more slowly than explicit charges (which are
-    # reflected immediately via the charge endpoint).
+    # Refetch until the charged event counts propagate on the platform. The platform computes synthetic events like
+    # `apify-default-dataset-item` from dataset writes asynchronously.
     run = await poll_until_condition(
         partial(_get_run, apify_client_async, run.id),
-        lambda r: r.status == 'SUCCEEDED' and r.charged_event_counts == expected_counts,
-        timeout=120,
+        lambda r: r.charged_event_counts == expected_counts,
+        timeout=CHARGE_PROPAGATION_TIMEOUT,
         poll_interval=1,
     )
 
-    assert run.status == 'SUCCEEDED'
     assert run.charged_event_counts == expected_counts
+
+
+async def test_actor_charge_in_multi_tenant_standby_run(
+    make_actor: MakeActorFunction,
+    apify_client_async: ApifyClientAsync,
+) -> None:
+    """Test that a multi-tenant Server Actor run charges with the request ID and rejects charges without it."""
+
+    async def main() -> None:
+        import json
+
+        import uvicorn
+
+        async def app(scope, receive, send):  # noqa: ANN001, ANN202, ARG001
+            headers = dict(scope['headers'])
+            if b'x-apify-container-server-readiness-probe' in headers:
+                body = b'ready'
+            else:
+                request_id = headers.get(b'x-actor-request-id', b'').decode()
+                try:
+                    if b'omit_request_id' in scope['query_string']:
+                        request_id = None
+                        result = await Actor.charge(event_name='api-call')
+                    else:
+                        result = await Actor.charge(event_name='api-call', request_id=request_id)
+                    body = json.dumps({'charged_count': result.charged_count, 'request_id': request_id}).encode()
+                except ValueError as exc:
+                    body = json.dumps({'error': str(exc)}).encode()
+            await send({'type': 'http.response.start', 'status': 200, 'headers': []})
+            await send({'type': 'http.response.body', 'body': body})
+
+        async with Actor:
+            config = uvicorn.Config(app, host='0.0.0.0', port=Actor.configuration.web_server_port)  # noqa: S104
+            await uvicorn.Server(config).serve()
+
+    actor_client = await make_actor('ppe-multi-tenant', main_func=main)
+    await actor_client.update(
+        # The generated name is too long for the `<username>--<actor-name>` hostname label of the server URL, whose DNS
+        # limit is 63 characters.
+        name=f'sdk-mt-{crypto_random_object_id(8).lower()}',
+        pricing_infos=[
+            {
+                'pricingModel': 'PAY_PER_EVENT',
+                'apifyMarginPercentage': 0.0,
+                'createdAt': '2024-01-01T00:00:00.000Z',
+                'startedAt': '2024-01-01T00:00:00.000Z',
+                'pricingPerEvent': {
+                    'actorChargeEvents': {
+                        'api-call': {
+                            'eventTitle': 'API call',
+                            'eventPriceUsd': 0.01,
+                            'eventDescription': 'One API call',
+                        },
+                    },
+                },
+            },
+        ],
+        server_is_enabled=True,
+        server_tenancy='MULTI_TENANT',
+    )
+
+    server = actor_client.server()
+    try:
+        with_id = (await server.request()).json()
+        without_id = (await server.request(params={'omit_request_id': True})).json()
+    finally:
+        runs = await actor_client.runs().list()
+        for run_item in runs.items:
+            await apify_client_async.run(run_item.id).abort()
+
+    assert with_id['charged_count'] == 1
+    assert with_id['request_id']
+    assert 'request_id' in without_id['error']
+
+    run = await _get_run(apify_client_async, runs.items[0].id)
+    assert run.standby is not None
+    assert run.standby.deployment.startswith('MULTI_TENANT')
+
+
+@pytest_asyncio.fixture(scope='module', loop_scope='module')
+async def ppe_reboot_actor_build(make_actor: MakeActorFunction) -> str:
+    async def main() -> None:
+        async with Actor:
+            key_value_store = await Actor.open_key_value_store()
+            charging_manager = Actor.get_charging_manager()
+
+            if not await key_value_store.get_value('REBOOTED'):
+                for _ in range(3):
+                    await Actor.charge('row-charged')
+                await key_value_store.set_value('REBOOTED', {'rebooted': True})
+                await Actor.reboot()
+                return
+
+            # The second container records what the SDK believes right at its start, before charging anything.
+            await key_value_store.set_value(
+                'SDK_VIEW_AFTER_REBOOT',
+                {
+                    'chargedCount': charging_manager.get_charged_event_count('row-charged'),
+                    'totalChargedUsd': str(charging_manager.calculate_total_charged_amount()),
+                    'chargeableWithinLimit': charging_manager.calculate_max_event_charge_count_within_limit(
+                        'row-charged'
+                    ),
+                },
+            )
+
+    actor_client = await make_actor('ppe-reboot', main_func=main)
+
+    await actor_client.update(
+        pricing_infos=[
+            {
+                'pricingModel': 'PAY_PER_EVENT',
+                'apifyMarginPercentage': 0.0,
+                'createdAt': '2024-01-01T00:00:00.000Z',
+                'startedAt': '2024-01-01T00:00:00.000Z',
+                'pricingPerEvent': {
+                    'actorChargeEvents': {
+                        'row-charged': {
+                            'eventTitle': 'Row charged',
+                            'eventPriceUsd': 0.005,
+                            'eventDescription': 'One charged row',
+                        },
+                    },
+                },
+            },
+        ],
+    )
+
+    actor = await actor_client.get()
+
+    assert actor is not None
+    return actor.id
+
+
+@pytest_asyncio.fixture(scope='function', loop_scope='module')
+async def ppe_reboot_actor(
+    ppe_reboot_actor_build: str,
+    apify_client_async: ApifyClientAsync,
+) -> ActorClientAsync:
+    return apify_client_async.actor(ppe_reboot_actor_build)
+
+
+async def test_actor_charge_counts_survive_reboot(
+    ppe_reboot_actor: ActorClientAsync,
+    run_actor: RunActorFunction,
+    apify_client_async: ApifyClientAsync,
+) -> None:
+    """Test that a rebooted run starts from the events charged before the reboot."""
+    run = await run_actor(ppe_reboot_actor, max_total_charge_usd=Decimal('0.05'))
+
+    assert run.status == 'SUCCEEDED'
+    assert run.stats.reboot_count == 1
+
+    # Refetch until the charged event counts propagate on the platform.
+    run = await poll_until_condition(
+        partial(_get_run, apify_client_async, run.id),
+        lambda r: r.charged_event_counts == {'row-charged': 3},
+        timeout=CHARGE_PROPAGATION_TIMEOUT,
+        poll_interval=1,
+    )
+    assert run.charged_event_counts == {'row-charged': 3}
+
+    record = await apify_client_async.key_value_store(run.default_key_value_store_id).get_record(
+        'SDK_VIEW_AFTER_REBOOT'
+    )
+    assert record is not None
+
+    # Three events at $0.005 were charged before the reboot, which leaves room for seven more under the $0.05 limit.
+    assert record['value'] == {
+        'chargedCount': 3,
+        'totalChargedUsd': '0.015',
+        'chargeableWithinLimit': 7,
+    }

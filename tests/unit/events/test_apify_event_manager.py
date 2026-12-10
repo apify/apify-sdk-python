@@ -596,8 +596,8 @@ async def test_migrating_event_triggers_persist_state(monkeypatch: pytest.Monkey
 @pytest.mark.parametrize(
     ('close_code', 'expected_log'),
     [
-        pytest.param(1000, 'Connection to platform events websocket was closed (code=1000', id='graceful_close'),
-        pytest.param(1011, 'Connection to platform events websocket was lost (code=1011', id='abnormal_close'),
+        pytest.param(1000, 'Connection to platform events websocket was closed (code=1000', id='graceful-close'),
+        pytest.param(1011, 'Connection to platform events websocket was lost (code=1011', id='abnormal-close'),
     ],
 )
 async def test_websocket_reconnects_after_connection_drop(

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import inspect
 import os
 from collections import defaultdict
@@ -69,6 +68,12 @@ def prepare_test_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Callabl
             delattr(apify._actor.Actor, '__wrapped__')
 
         apify._actor.Actor._active = False
+
+        # These warnings are emitted once per process, so let each test see them again.
+        apify._actor._warn_child_runs_experimental.cache_clear()
+        apify._actor._warn_max_items_deprecated.cache_clear()
+        apify._actor._warn_get_env_deprecated.cache_clear()
+        apify._actor._warn_webhook_idempotency_key_deprecated.cache_clear()
 
         # Set the environment variable for the local storage directory to the temporary path.
         monkeypatch.setenv(ApifyEnvVars.LOCAL_STORAGE_DIR, str(tmp_path))
@@ -164,14 +169,9 @@ class ApifyClientAsyncPatcher:
                     async def replacement_method(*args: Any, **kwargs: Any) -> Any:
                         return original_replacement_method(*args, **kwargs)
             else:
-                original_return_value = return_value
-                try:
-                    loop = asyncio.get_running_loop()
-                except RuntimeError:
-                    # No event loop is running, create a new one
-                    loop = asyncio.new_event_loop()
-                return_value = loop.create_future()
-                return_value.set_result(original_return_value)
+
+                async def replacement_method(*_args: Any, **_kwargs: Any) -> Any:
+                    return return_value
 
         if not replacement_method:
 

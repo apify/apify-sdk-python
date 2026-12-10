@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 from apify import Actor
@@ -35,7 +35,7 @@ async def test_request_queue_not_had_multiple_clients_platform_resurrection(
     # Resurrect the run, the RequestQueue should still use same client key and thus not have multiple clients.
     run_client = apify_client_async.run(run_id=run_result.id)
     # Redirect logs even from the resurrected run
-    streamed_log = await run_client.get_streamed_log(from_start=False)
+    streamed_log = await run_client.get_streamed_log(since=datetime.now(tz=UTC))
     await run_client.resurrect()
 
     async with streamed_log:

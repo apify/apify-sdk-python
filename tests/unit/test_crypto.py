@@ -108,7 +108,10 @@ def test_crypto_random_object_id_length_and_charset() -> None:
         assert char in 'abcdefghijklmnopqrstuvwxyzABCEDFGHIJKLMNOPQRSTUVWXYZ0123456789'
 
 
-@pytest.mark.parametrize(('test_input', 'expected'), [(0, '0'), (10, 'a'), (999999999, '15FTGf')])
+@pytest.mark.parametrize(
+    ('test_input', 'expected'),
+    [pytest.param(0, '0', id='zero'), pytest.param(10, 'a', id='ten'), pytest.param(999999999, '15FTGf', id='large')],
+)
 def test_encode_base62(test_input: int, expected: str) -> None:
     assert encode_base62(test_input) == expected
 

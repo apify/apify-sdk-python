@@ -43,7 +43,7 @@ The SDK raises standard Python exceptions when it's used incorrectly or given in
 - [`RuntimeError`](https://docs.python.org/3/library/exceptions.html#RuntimeError) when an `Actor` method is used outside the `async with Actor:` block, either before initialization or after exit, or when the Actor is initialized twice.
 - [`ValueError`](https://docs.python.org/3/library/exceptions.html#ValueError) for an invalid argument, such as a malformed `timeout`, an invalid proxy configuration, charging an automatically charged event by hand, or pushing data that is not JSON-serializable or is over the size limit.
 - [`TypeError`](https://docs.python.org/3/library/exceptions.html#TypeError) for an argument of the wrong type.
-- [`ConnectionError`](https://docs.python.org/3/library/exceptions.html#ConnectionError) when <ApiLink to="class/Actor#create_proxy_configuration">`Actor.create_proxy_configuration`</ApiLink> verifies Apify Proxy access and the proxy reports that you have none.
+- [`ConnectionError`](https://docs.python.org/3/library/exceptions.html#ConnectionError) when <ApiLink to="class/Actor#create_proxy_configuration">`Actor.create_proxy_configuration`</ApiLink> verifies Apify Proxy access on the Apify platform and the proxy reports that you have none. In a local run, the method logs a warning and returns `None` instead.
 
 ## Run failures
 
@@ -55,7 +55,7 @@ The SDK raises standard Python exceptions when it's used incorrectly or given in
 
 ## The pay-per-event charge limit
 
-Reaching the pay-per-event charge limit doesn't raise an error. Instead, the SDK limits charging and data pushing. When a single <ApiLink to="class/Actor#charge">`Actor.charge`</ApiLink> call crosses the limit, the SDK bills the events that fit within the budget plus one more, and `charged_count` on the returned <ApiLink to="class/ChargeResult">`ChargeResult`</ApiLink> reports how many events went through. The extra event lets the platform detect the exhausted budget and terminate the run. Once the run is over budget, further calls charge nothing. When given a `charged_event_name`, <ApiLink to="class/Actor#push_data">`Actor.push_data`</ApiLink> writes only the items that fit within the budget, or a single item when the budget can't cover even one.
+Reaching the pay-per-event charge limit doesn't raise an error. Instead, the SDK reports it and limits data pushing. <ApiLink to="class/Actor#charge">`Actor.charge`</ApiLink> always sends the full count to the platform, which bills events only up to the limit and then terminates the run, so the user is never billed beyond it. The `charged_count` on the returned <ApiLink to="class/ChargeResult">`ChargeResult`</ApiLink> reports only the events that fit within the budget, and it's zero once the budget is spent. <ApiLink to="class/Actor#push_data">`Actor.push_data`</ApiLink> writes only the items that fit within the budget, or a single item when the budget can't cover even one, so that the platform detects the exhausted budget.
 
 To detect the limit, check the `event_charge_limit_reached` field on the `ChargeResult`. It's a return value and not an exception, so you can read it in a tight charging loop and stop your work once the budget runs out. For details, see [Pay-per-event monetization](./pay-per-event).
 

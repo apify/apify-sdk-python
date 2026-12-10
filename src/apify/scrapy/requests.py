@@ -121,11 +121,14 @@ def to_apify_request(scrapy_request: ScrapyRequest, spider: Spider) -> ApifyRequ
             if scrapy_request.meta.get('apify_request_fingerprint', fingerprint) == fingerprint:
                 request_kwargs['unique_key'] = unique_key
 
-        # Serialize the Scrapy request now, before `Request.from_url()` runs below. `from_url()` mutates the
-        # `user_data` dict it receives in place (it injects a live `CrawleeRequestData` under `__crawlee`), and that
-        # dict can be the spider's own `meta['userData']`. Capturing `to_dict()` first keeps the stored blob free of
-        # those injected internals, and copying `user_data` below leaves the spider's request untouched.
+        # The stored request leaves out `meta['userData']`, since `to_scrapy_request` restores it from the Apify
+        # request's `user_data`. That `user_data` holds the stored request itself, so storing it again would nest
+        # every previous payload and grow the size on each hop. `meta` is the spider's own dict, so the stored copy
+        # gets a new one.
         scrapy_request_dict = scrapy_request.to_dict(spider=spider)
+        stored_meta = dict(scrapy_request_dict['meta'])
+        stored_meta.pop('userData', None)
+        scrapy_request_dict['meta'] = stored_meta
 
         user_data = scrapy_request.meta.get('userData', {})
 
@@ -146,8 +149,8 @@ def to_apify_request(scrapy_request: ScrapyRequest, spider: Spider) -> ApifyRequ
         request_kwargs['user_data'] = user_data if isinstance(user_data, dict) else {}
 
         # Store an Apify-platform view of the headers. The authoritative copy with exact bytes travels in
-        # the serialized scrapy_request below, so non-UTF-8 headers (which make `to_unicode_dict()` raise) are
-        # tolerated rather than dropping the whole request.
+        # the serialized scrapy_request below, so if any header is not valid UTF-8, the headers are left out here and
+        # the request still converts.
         #
         # Trade-off: with `use_extended_unique_key=True` the unique key includes the headers, so when non-UTF-8
         # headers are omitted here two requests differing only in those headers share a unique key and one is
@@ -155,9 +158,15 @@ def to_apify_request(scrapy_request: ScrapyRequest, spider: Spider) -> ApifyRequ
         # the old behavior, which dropped such requests entirely.
         if isinstance(scrapy_request.headers, Headers):
             try:
-                # `to_unicode_dict()` yields str keys and values, but Scrapy types it as `UserDict[str | bytes, Any]`,
-                # so the mapping goes through the model's validator instead of a cast.
-                request_kwargs['headers'] = HttpHeaders.model_validate(scrapy_request.headers.to_unicode_dict())
+                # Decoded strictly, so a non-UTF-8 value raises. Multiple values of one header are joined with ','.
+                # Once Scrapy < 2.15 is dropped, `Headers.to_tuple_list()` could replace this, but it decodes with
+                # `errors='replace'` and returns one tuple per value.
+                headers = scrapy_request.headers
+                header_dict = {
+                    key.decode(headers.encoding): b','.join(values).decode(headers.encoding)
+                    for key, values in headers.items()
+                }
+                request_kwargs['headers'] = HttpHeaders(header_dict)
             except UnicodeDecodeError:
                 logger.warning(
                     'Could not represent Scrapy request headers as Apify request headers (non-UTF-8 values); '
@@ -165,13 +174,13 @@ def to_apify_request(scrapy_request: ScrapyRequest, spider: Spider) -> ApifyRequ
                 )
         else:
             logger.warning(
-                f'Invalid scrapy_request.headers type, not scrapy.http.headers.Headers: {scrapy_request.headers}'
+                'Invalid scrapy_request.headers type, not scrapy.http.headers.Headers: %s', scrapy_request.headers
             )
 
         apify_request = ApifyRequest.from_url(**request_kwargs)
 
     except Exception:
-        logger.exception(f'Conversion of Scrapy request {scrapy_request} to Apify request failed; skipping it.')
+        logger.exception('Conversion of Scrapy request %s to Apify request failed; skipping it.', scrapy_request)
         return None
 
     # Serialize the Scrapy request as JSON under 'scrapy_request'. Kept outside the broad except above so
@@ -181,8 +190,9 @@ def to_apify_request(scrapy_request: ScrapyRequest, spider: Spider) -> ApifyRequ
         scrapy_request_json = encode_to_json(scrapy_request_dict)
     except (TypeError, ValueError):
         logger.exception(
-            f'Failed to serialize Scrapy request {scrapy_request} for storage on the Apify platform; skipping it. '
-            'Ensure all values in `meta` and `cb_kwargs` are JSON-serializable.'
+            'Failed to serialize Scrapy request %s for storage on the Apify platform; skipping it. '
+            'Ensure all values in `meta` and `cb_kwargs` are JSON-serializable.',
+            scrapy_request,
         )
         return None
 

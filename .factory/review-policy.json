@@ -1,0 +1,7 @@
+{
+  "denyGlobs": [
+    "src/apify/_charging.py",
+    "src/apify/_crypto.py",
+    ".rules.md"
+  ]
+}

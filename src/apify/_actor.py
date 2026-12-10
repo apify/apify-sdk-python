@@ -8,7 +8,7 @@ import warnings
 from contextlib import AsyncExitStack, ExitStack
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
-from functools import cached_property, partial
+from functools import cache, cached_property, partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast, overload
 
@@ -37,12 +37,23 @@ from apify._charging import (
     ChargingManagerImplementation,
     charge_lock_if_charging,
 )
-from apify._child_runs import ChildRunRegistry, StartRun
+from apify._child_runs import (
+    RUN_NAME_PATTERN,
+    STARTS_IN_FLIGHT_TIMEOUT_SECS,
+    TERMINAL_RUN_STATUSES,
+    ChildRunRegistry,
+    checksum_request,
+    checksum_run_options,
+    implicit_key,
+    name_key,
+    resendable_run_input,
+    start_untracked_run,
+)
 from apify._configuration import Configuration
 from apify._consts import (
-    CRAWLER_STATUS_FORWARDING_TIMEOUT,
     EVENT_LISTENERS_TIMEOUT,
     EXIT_CODE_ERROR_USER_FUNCTION_THREW,
+    STATUS_MESSAGE_UPDATE_TIMEOUT,
     ActorEnvVars,
     ApifyEnvVars,
 )
@@ -58,7 +69,7 @@ from apify.storages import Dataset, KeyValueStore, RequestQueue
 
 if TYPE_CHECKING:
     import logging
-    from collections.abc import Callable, MutableMapping
+    from collections.abc import Awaitable, Callable, Mapping, MutableMapping, Sequence
     from decimal import Decimal
     from types import TracebackType
     from typing import Self
@@ -66,21 +77,66 @@ if TYPE_CHECKING:
     from apify_client._literals import ActorPermissionLevel
     from apify_client._models import Run
     from apify_client._resource_clients import RunClientAsync
+    from apify_client.types import StreamedBodySource
     from crawlee._types import JsonSerializable
     from crawlee.proxy_configuration import _NewUrlFunction
 
+    from apify._child_runs import ChildRunClient
     from apify._webhook import Webhook
+
+    RunInput = Mapping[str, Any] | Sequence[Mapping[str, Any]] | bytes | bytearray | str | StreamedBodySource
+    """Type for the `run_input` parameter on `Actor.start`, `Actor.call`, and `Actor.metamorph`.
+
+    A `dict`, or a list or tuple of `dict`s, is serialized to JSON when `content_type` is unset or JSON. Bytes and a
+    string are sent as they are, typically with a `content_type`, and a `StreamedBodySource` is streamed to the API in
+    chunks. An Actor with an input schema accepts only a JSON object.
+    """
 
 MainReturnType = TypeVar('MainReturnType')
 
 _ensure_context = ensure_context('_active')
 
 
+@cache
+def _warn_child_runs_experimental() -> None:
+    warnings.warn(
+        'Child run features (`run_name`, `abort_with_parent`, `Actor.child_runs()`, '
+        '`Configuration.auto_memoize_child_runs` and `max_concurrent_child_runs`) are experimental. Their behavior and '
+        'interface may change in future versions.',
+        UserWarning,
+        # This helper, the SDK method, and its `ensure_context` wrapper sit between the warning and the caller.
+        stacklevel=4,
+    )
+
+
+@cache
 def _warn_max_items_deprecated() -> None:
     warnings.warn(
         '`max_items` is deprecated and will be removed in version 5.0.0. It works only with legacy pay-per-result '
         'Actors. Use `max_total_charge_usd` instead.',
         FutureWarning,
+        # This helper, the SDK method, and its `ensure_context` wrapper sit between the warning and the caller.
+        stacklevel=4,
+    )
+
+
+@cache
+def _warn_get_env_deprecated() -> None:
+    warnings.warn(
+        '`Actor.get_env()` is deprecated and will be removed in version 5.0.0. Read `Actor.configuration` '
+        'instead, or `os.environ` for variables it does not expose.',
+        FutureWarning,
+        # This helper, the SDK method, and its `ensure_context` wrapper sit between the warning and the caller.
+        stacklevel=4,
+    )
+
+
+@cache
+def _warn_webhook_idempotency_key_deprecated() -> None:
+    warnings.warn(
+        'Passing `idempotency_key` to `Actor.add_webhook()` is deprecated and will be removed in version '
+        '5.0.0. Set it on the `Webhook` instance instead.',
+        DeprecationWarning,
         # This helper, the SDK method, and its `ensure_context` wrapper sit between the warning and the caller.
         stacklevel=4,
     )
@@ -140,6 +196,9 @@ class _ActorType:
         status_message: str | None = None,
         event_listeners_timeout: timedelta | None = EVENT_LISTENERS_TIMEOUT,
         cleanup_timeout: timedelta = timedelta(seconds=30),
+        track_child_runs: bool = True,
+        disable_excessive_child_run_warning: bool = False,
+        max_concurrent_child_runs: int | None = None,
     ) -> None:
         """Initialize a new instance.
 
@@ -152,6 +211,20 @@ class _ActorType:
             status_message: Final status message to display upon Actor termination.
             event_listeners_timeout: Maximum time to wait for Actor event listeners to complete before exiting.
             cleanup_timeout: Maximum time to wait for cleanup tasks to finish.
+            track_child_runs: Whether to record every run started by `Actor.start`, `Actor.call`, `Actor.start_task`
+                and `Actor.call_task` in the child run registry, which is kept in the default key-value store under the
+                `APIFY_ACTOR_CHILD_RUNS` key. `False` turns off `Actor.child_runs()`, `run_name` and
+                `abort_with_parent` too. Child run tracking is experimental, so its behavior and interface may change
+                in future versions.
+            disable_excessive_child_run_warning: Whether to mute the warning logged once the child run registry holds
+                many records.
+            max_concurrent_child_runs: How many child runs may be active at once, or `None` for no limit. At the
+                limit, `Actor.start`, `Actor.call`, `Actor.start_task` and `Actor.call_task` wait to start a new run,
+                in the order in which they reach the limit, until another one finishes. A call that returns a recorded
+                run under its run name does not wait. The limit is enforced across Actor migrations. Once this Actor
+                run is being aborted or is exiting, a call that would have to wait raises a `RuntimeError`. It needs
+                child run tracking. The limit is experimental, so its behavior and interface may change in future
+                versions.
         """
         self._configuration = configuration
         self._configure_logging = configure_logging
@@ -171,9 +244,17 @@ class _ActorType:
         # Keep track of all used state stores to persist their values on exit
         self._use_state_stores: set[str | None] = set()
 
+        if max_concurrent_child_runs is not None:
+            _warn_child_runs_experimental()
         self._child_run_registry = ChildRunRegistry(
-            self.open_key_value_store, lambda: self._charging_manager_implementation
+            enabled=track_child_runs,
+            warn_on_excessive_runs=not disable_excessive_child_run_warning,
+            max_concurrent_runs=max_concurrent_child_runs,
+            default_client=lambda: self.apify_client,
         )
+
+        self._runs_with_redirected_log: set[str | None] = set()
+        """IDs of the runs whose log a call of this Actor redirects right now."""
 
         self._internal_listeners = ExitStack()
         """Removes the listeners the Actor registered on the event manager, when the Actor leaves its context."""
@@ -183,6 +264,9 @@ class _ActorType:
 
         self._is_rebooting = False
         """Whether the Actor is currently rebooting."""
+
+        self._is_metamorphing = False
+        """Whether the Actor run was metamorphed into another Actor."""
 
         self._is_exiting = False
         """Whether the Actor is currently exiting."""
@@ -198,7 +282,7 @@ class _ActorType:
         - Sets up local or cloud storage clients depending on whether the Actor runs locally or on the Apify platform.
         - Configures the event manager and starts periodic state persistence.
         - Initializes the charging manager for handling charging events.
-        - Loads the named child runs recorded by an earlier attempt of this Actor run.
+        - Loads the child runs recorded by an earlier process of this Actor run, unless child run tracking is off.
         - On the Apify platform, forwards the status messages of Crawlee crawlers to the run status message.
         - Configures logging after all core services are registered.
 
@@ -224,6 +308,12 @@ class _ActorType:
         self.log.info('Initializing Actor', extra=get_system_info())
         self.log.debug('Configuration initialized')
 
+        if self.configuration.auto_memoize_child_runs and not self._child_run_registry.is_enabled:
+            raise ValueError(
+                '`Configuration.auto_memoize_child_runs` needs child run tracking, which is turned off with '
+                '`track_child_runs=False`.'
+            )
+
         # Update the global Actor proxy to refer to this instance.
         cast('Proxy', Actor).__wrapped__ = self  # ty: ignore[invalid-assignment]
         self._is_exiting = False
@@ -245,10 +335,11 @@ class _ActorType:
                 )
                 self._internal_listeners.callback(remove_listener)
             rollback.callback(self._internal_listeners.close)
+            # An `ABORTING` listener that already runs waits for the registry, which a failed init never loads.
+            rollback.callback(self._child_run_registry.stop_waiting_for_load)
             self.log.debug('Event manager initialized')
 
             # Initialize the charging manager.
-            self._charging_manager_implementation.child_run_reservations = self._child_run_registry.reserved_usd
             await self._charging_manager_implementation.__aenter__()
             rollback.push_async_callback(self._charging_manager_implementation.__aexit__, None, None, None)
             self.log.debug('Charging manager initialized')
@@ -290,10 +381,15 @@ class _ActorType:
         case the Actor:
 
         - Stops forwarding crawler status messages to the run status message.
+        - Aborts the child runs started with `abort_with_parent`, waiting up to 10 s.
+        - Emits the `EXIT` event.
         - Cancels periodic `PERSIST_STATE` events.
         - Sends a final `PERSIST_STATE` event.
         - Waits for all event listeners to finish.
-        - Stops the event manager and the charging manager.
+        - Stops the event manager.
+        - With child run tracking on, rejects new child run starts, and waits for the ones already sent to be
+          recorded, up to 10 s from the beginning of the exit.
+        - Stops the charging manager.
         - Optionally terminates the process with the selected exit code.
         """
         if self._is_exiting:
@@ -325,12 +421,20 @@ class _ActorType:
         self.event_manager.off(event=Event.CRAWLER_STATUS, listener=self._forward_crawler_status)
 
         async def finalize() -> None:
+            starts_deadline = asyncio.get_running_loop().time() + STARTS_IN_FLIGHT_TIMEOUT_SECS
+
+            # After a reboot or metamorph, the run goes on in a new container, which still needs its child runs.
+            if self._child_run_registry.is_enabled and not self._is_rebooting and not self._is_metamorphing:
+                await self._abort_child_runs()
+
             if self.status_message is not None:
                 try:
                     async with self._status_message_lock:
                         await self.set_status_message(self.status_message, is_terminal=True)
                 except Exception:
                     self.log.exception('Failed to set terminal status message')
+
+            self.event_manager.emit(event=Event.EXIT, event_data=EventExitData())
 
             # Sleep for a bit so that the listeners have a chance to trigger
             await asyncio.sleep(0.1)
@@ -342,6 +446,11 @@ class _ActorType:
                 await self.event_manager.__aexit__(None, None, None)
             except Exception:
                 self.log.exception('Failed to exit event manager')
+
+            # The `EXIT` and final `PERSIST_STATE` listeners can still start child runs. A later process of this Actor
+            # run, e.g. after a resurrection, gets every started run back.
+            self._child_run_registry.close()
+            await self._child_run_registry.wait_for_starts_in_flight(deadline=starts_deadline)
 
             try:
                 await self._charging_manager_implementation.__aexit__(None, None, None)
@@ -361,6 +470,9 @@ class _ActorType:
         finally:
             self._internal_listeners.close()
             self._active = False
+            self._is_rebooting = False
+            self._is_metamorphing = False
+            self._child_run_registry.reset_abort()
 
         if reraise_control_flow:
             # Return without `sys.exit()` so the original exception re-raises.
@@ -385,6 +497,9 @@ class _ActorType:
         event_listeners_timeout: timedelta | None = EVENT_LISTENERS_TIMEOUT,
         status_message: str | None = None,
         cleanup_timeout: timedelta = timedelta(seconds=30),
+        track_child_runs: bool = True,
+        disable_excessive_child_run_warning: bool = False,
+        max_concurrent_child_runs: int | None = None,
     ) -> Self:
         """Make a new Actor instance with a non-default configuration.
 
@@ -398,6 +513,9 @@ class _ActorType:
             event_listeners_timeout=event_listeners_timeout,
             status_message=status_message,
             cleanup_timeout=cleanup_timeout,
+            track_child_runs=track_child_runs,
+            disable_excessive_child_run_warning=disable_excessive_child_run_warning,
+            max_concurrent_child_runs=max_concurrent_child_runs,
         )
 
     @property
@@ -430,39 +548,34 @@ class _ActorType:
             self._apify_client = self.new_client()
         return self._apify_client
 
-    @property
     @_ensure_context
-    def child_runs(self) -> dict[str, RunClientAsync]:
-        """Clients for the named child runs of this Actor run, keyed by the run name.
+    async def child_runs(self) -> list[ChildRunClient]:
+        """Return a client for every child run of this Actor run, in the order in which the runs were started.
 
-        Every run started by `Actor.start`, `Actor.call`, `Actor.start_task` or `Actor.call_task` with a `run_name` is
-        included, even one started before a migration or resurrection of this Actor run. Runs started without a
-        `run_name` are not tracked. Each client points to the current run under its name:
+        Every run started by `Actor.start`, `Actor.call`, `Actor.start_task` or `Actor.call_task` is listed, also one
+        started by an earlier process of this Actor run, before a migration, reboot or resurrection. Each client has
+        the read-only `abort_with_parent` property:
 
         ```python
-        run = await Actor.child_runs['my-child'].wait_for_finish()
+        child_runs = await Actor.child_runs()
+        marked = [client for client in child_runs if client.abort_with_parent]
+        await asyncio.gather(*(client.wait_for_finish() for client in marked))
         ```
 
-        A run started or reattached with a custom `token` since the last migration or resurrection of this Actor run
-        uses that token. Any other run uses the default client.
+        `abort_with_parent` is a snapshot from the time of the call, and `await client.get()` returns the current run.
+        A run started or returned with a custom `token` in this process has a client with that token. Tokens are not
+        stored, so a run recorded by an earlier process has the default client.
+
+        Raises:
+            RuntimeError: If child run tracking is turned off with `track_child_runs=False`.
+
+        Warning:
+            This is an experimental feature. The behavior and interface may change in future versions.
         """
-        return self._child_run_registry.run_clients(self.apify_client)
-
-    def set_child_run_limits(self, *, max_concurrent_runs: int | None) -> None:
-        """Limit the named child runs of this Actor run.
-
-        While `max_concurrent_runs` named child runs are `READY`, `RUNNING`, `ABORTING` or `TIMING-OUT`, a named
-        `Actor.start`, `Actor.call`, `Actor.start_task` or `Actor.call_task` that would start or resurrect a run waits
-        until one of them finishes. Reattaching to a recorded run never waits. Runs started without a `run_name` are not
-        counted and never wait. A child run not awaited by `Actor.call` or `Actor.call_task` is fetched again before it
-        is counted, if its status is more than 10 seconds old.
-
-        The limit is kept in memory, so call this method again after a migration or resurrection of this Actor run.
-
-        Args:
-            max_concurrent_runs: How many named child runs may be active at once, or `None` for no limit.
-        """
-        self._child_run_registry.set_max_concurrent_runs(max_concurrent_runs)
+        _warn_child_runs_experimental()
+        if not self._child_run_registry.is_enabled:
+            raise RuntimeError('`Actor.child_runs()` is not available, since child run tracking is turned off.')
+        return self._child_run_registry.child_runs(self.apify_client)
 
     @cached_property
     def configuration(self) -> Configuration:
@@ -613,6 +726,7 @@ class _ActorType:
         *,
         token: str | None = None,
         api_url: str | None = None,
+        api_public_url: str | None = None,
         max_retries: int | None = None,
         min_delay_between_retries: timedelta | None = None,
         timeout: timedelta | None = None,
@@ -620,15 +734,18 @@ class _ActorType:
         """Return a new instance of the Apify API client.
 
         The `ApifyClientAsync` class is provided by the [apify-client](https://github.com/apify/apify-client-python)
-        package, and it is automatically configured using the `APIFY_API_BASE_URL` and `APIFY_TOKEN` environment
-        variables.
+        package, and it is automatically configured using the `APIFY_API_BASE_URL`, `APIFY_API_PUBLIC_BASE_URL` and
+        `APIFY_TOKEN` environment variables.
 
         You can override the token via the available options. That's useful if you want to use the client
         as a different Apify user than the SDK internals are using.
 
         Args:
             token: The Apify API token.
-            api_url: The URL of the Apify API server to which to connect to. Defaults to https://api.apify.com.
+            api_url: The URL of the Apify API server to which to connect to. Defaults to the `APIFY_API_BASE_URL`
+                environment variable.
+            api_public_url: The globally accessible URL of the Apify API server, used to build public URLs of resources.
+                Defaults to the `APIFY_API_PUBLIC_BASE_URL` environment variable.
             max_retries: How many times to retry a failed request at most.
             min_delay_between_retries: How long will the client wait between retrying requests
                 (increases exponentially from this value).
@@ -642,6 +759,7 @@ class _ActorType:
         client_kwargs: dict[str, Any] = {
             'token': token or self.configuration.token,
             'api_url': api_url or self.configuration.api_base_url,
+            'api_public_url': api_public_url or self.configuration.api_public_base_url,
             'compression': 'brotli',
         }
         if max_retries is not None:
@@ -771,10 +889,17 @@ class _ActorType:
         Args:
             data: The data to push to the default dataset.
             charged_event_name: If provided and if the Actor uses the pay-per-event pricing model,
-                the method will attempt to charge for the event for each pushed item.
+                the method will attempt to charge for the event for each pushed item. Not supported in multi-tenant
+                Server Actor runs, which charge per request with `Actor.charge()`.
         """
         if charged_event_name and charged_event_name.startswith('apify-'):
             raise ValueError(f'Cannot charge for synthetic event "{charged_event_name}" manually')
+
+        if charged_event_name and self._charging_manager_implementation.is_multi_tenant:
+            raise ValueError(
+                'Charging for pushed items is not supported in a multi-tenant Server Actor run - use '
+                'Actor.charge() with the `request_id` of the incoming request instead.'
+            )
 
         charging_manager = self.get_charging_manager()
 
@@ -798,14 +923,16 @@ class _ActorType:
         async with charge_lock_if_charging():
             # Synthetic events are handled within dataset.push_data, only get data for `ChargeResult`.
             if charged_event_name is None:
+                chargeable = charging_manager.calculate_max_event_charge_count_within_limit(DEFAULT_DATASET_ITEM_EVENT)
                 before = charging_manager.get_charged_event_count(DEFAULT_DATASET_ITEM_EVENT)
                 await dataset.push_data(data)
                 after = charging_manager.get_charged_event_count(DEFAULT_DATASET_ITEM_EVENT)
+                pushed_count = after - before
                 return ChargeResult(
                     event_charge_limit_reached=charging_manager.is_event_charge_limit_reached(
                         DEFAULT_DATASET_ITEM_EVENT
                     ),
-                    charged_count=after - before,
+                    charged_count=pushed_count if chargeable is None else min(pushed_count, chargeable),
                     chargeable_within_limit=charging_manager.compute_chargeable(),
                 )
 
@@ -834,22 +961,49 @@ class _ActorType:
         a `dict` keyed by the fields declared in the Actor's input schema. Any secret input fields are decrypted to
         plaintext before being returned.
 
-        When running locally and the default key-value store holds no input record, the input is read from a
-        `<input_key>` or `<input_key>.json` file in the current working directory instead. The `.json` file is parsed
-        as JSON; the bare file is parsed as JSON when it is valid JSON, and returned as `bytes` otherwise.
+        When running locally, the input may instead be a `<input_key>` or `<input_key>.json` file in the current
+        working directory. A storage client that doesn't read the default key-value store's directory under the
+        storage directory (e.g. in-memory storage) also gets the file `apify run` writes there. The input must be in
+        exactly one place. The `.json` file is parsed as JSON; the bare file is parsed as JSON when it is valid JSON,
+        and returned as `bytes` otherwise.
 
         Returns:
             The Actor input, usually a `dict` of input fields, or `None` if the Actor has no input.
 
         Raises:
-            RuntimeError: If both `<input_key>` and `<input_key>.json` exist in the working directory.
-            ValueError: If the `<input_key>.json` file in the working directory is not valid JSON.
+            RuntimeError: If the input is found in more than one place: both `<input_key>` and `<input_key>.json` in
+                one directory, or in the default key-value store and in the working directory.
+            ValueError: If the `<input_key>.json` file is not valid JSON.
         """
         input_key = self.configuration.input_key
         key_value_store = await self.open_key_value_store()
         input_value = await key_value_store.get_value(input_key)
-        if input_value is None and not self.is_at_home() and not await key_value_store.record_exists(input_key):
-            input_value = await self._read_input_from_working_directory(input_key)
+        if not self.is_at_home():
+            store_has_input = input_value is not None or await key_value_store.record_exists(input_key)
+            input_path = None
+            # Under the file-system storage client the record *is* the store directory's file, so don't read it twice.
+            if not store_has_input:
+                # Mirrors apify-cli's `getLocalKeyValueStorePath`, which is where `apify run` writes the input.
+                default_kvs_dir = (
+                    Path(self.configuration.storage_dir)
+                    / 'key_value_stores'
+                    / (self.configuration.default_key_value_store_id or 'default')
+                )
+                input_path = await self._find_input_file(
+                    input_key, default_kvs_dir, 'default key-value store directory'
+                )
+
+            cwd_input_path = await self._find_input_file(input_key, Path.cwd(), 'working directory')
+            if cwd_input_path is not None:
+                if store_has_input or input_path is not None:
+                    raise RuntimeError(
+                        f'Found the input both in the default key-value store and in a "{input_key}" or '
+                        f'"{input_key}.json" file in the working directory. Keep only one of them.'
+                    )
+                input_path = cwd_input_path
+
+            if input_path is not None:
+                input_value = await self._read_input_file(input_path, input_key)
 
         input_secrets_private_key = self.configuration.input_secrets_private_key_file
         input_secrets_key_passphrase = self.configuration.input_secrets_private_key_passphrase
@@ -896,14 +1050,29 @@ class _ActorType:
         """Retrieve the charging manager to access granular pricing information."""
         return self._charging_manager_implementation
 
+    @overload
+    async def charge(self, event_name: str, *, count: int = 1, idempotency_key: str | None = None) -> ChargeResult: ...
+    @overload
+    async def charge(
+        self, event_name: str, *, count: int = 1, idempotency_key: str | None = None, request_id: str
+    ) -> ChargeResult: ...
+
     @_ensure_context
-    async def charge(self, event_name: str, *, count: int = 1, idempotency_key: str | None = None) -> ChargeResult:
+    async def charge(
+        self,
+        event_name: str,
+        *,
+        count: int = 1,
+        idempotency_key: str | None = None,
+        request_id: str | None = None,
+    ) -> ChargeResult:
         """Charge for a specified number of events - sub-operations of the Actor.
 
         This is relevant only for the pay-per-event pricing model.
 
-        When `count` exceeds the remaining budget, the events that fit are charged plus one more, so that the platform
-        detects the exhausted budget and terminates the run. A run already strictly over budget charges nothing.
+        When `count` exceeds the remaining budget, `charged_count` reports only the events that fit. On the platform,
+        the API receives the full `count` of a priced event and bills events only up to the run's maximum total charge,
+        then terminates the run.
 
         Args:
             event_name: Name of the event to be charged for.
@@ -911,11 +1080,18 @@ class _ActorType:
             idempotency_key: A unique key preventing a retried operation from being charged for twice. A repeat
                 under the same key within three minutes is not sent to the API and reports the `charged_count` of
                 the original call, or zero if it names a different event. Like the platform, the key is forgotten
-                afterwards.
+                afterwards. In a multi-tenant Server Actor run, every call is sent and the platform deduplicates it.
+                The key is scoped to the whole run there, so a key reused by another caller charges only the first
+                one - derive it from `request_id`.
+            request_id: ID of the Server Actor request being charged, taken from the `X-Actor-Request-ID` header of
+                the incoming request. Required in multi-tenant Server Actor runs, where it maps the charge to the
+                caller's account instead of the account that started the run. Ignored elsewhere.
         """
-        # charging_manager.charge() acquires charge_lock internally.
-        charging_manager = self.get_charging_manager()
-        return await charging_manager.charge(event_name, count=count, idempotency_key=idempotency_key)
+        # The implementation's `charge()` acquires charge_lock internally and, unlike the public overloads, takes the
+        # `None` default of `request_id`.
+        return await self._charging_manager_implementation.charge(
+            event_name, count=count, idempotency_key=idempotency_key, request_id=request_id
+        )
 
     @overload
     def on(
@@ -1000,10 +1176,15 @@ class _ActorType:
     def get_env(self) -> dict:
         """Return a dictionary with information parsed from all the `APIFY_XXX` environment variables.
 
+        Deprecated. Read `Actor.configuration` instead, or `os.environ` for variables it does not expose.
+        Will be removed in version 5.0.0.
+
         For a list of all the environment variables, see the
         [Actor documentation](https://docs.apify.com/actors/development/environment-variables). If some variables
         are not defined or are invalid, the corresponding value in the resulting dictionary will be None.
         """
+        _warn_get_env_deprecated()
+
         config = dict[str, Any]()
         for field_name, field in Configuration.model_fields.items():
             if field.deprecated:
@@ -1028,7 +1209,7 @@ class _ActorType:
     async def start(
         self,
         actor_id: str,
-        run_input: Any = None,
+        run_input: RunInput | None = None,
         *,
         token: str | None = None,
         content_type: str | None = None,
@@ -1041,7 +1222,8 @@ class _ActorType:
         force_permission_level: ActorPermissionLevel | None = None,
         webhooks: list[Webhook] | None = None,
         run_name: str | None = None,
-        abort_with_parent: bool = False,
+        abort_with_parent: bool | None = None,
+        wait_for_resources: bool | timedelta = False,
     ) -> Run:
         """Run an Actor on the Apify platform.
 
@@ -1050,7 +1232,9 @@ class _ActorType:
 
         Args:
             actor_id: The ID of the Actor to be run.
-            run_input: The input to pass to the Actor run.
+            run_input: The input to pass to the Actor run. A `dict`, or a list or tuple of `dict`s, is serialized to
+                JSON. Bytes, a string, and a stream such as an open file are sent as they are, typically with a
+                `content_type`.
             token: The Apify API token to use for this request (defaults to the `APIFY_TOKEN` environment variable).
             content_type: The content type of the input.
             build: Specifies the Actor build to run. It can be either a build tag or build number. By default,
@@ -1058,11 +1242,7 @@ class _ActorType:
             max_items: Deprecated, use `max_total_charge_usd` instead. Will be removed in version 5.0.0. Works only with
                 legacy pay-per-result Actors.
             max_total_charge_usd: A limit on the total charged amount, in USD. Once the run exceeds it, the platform
-                aborts the run, which takes a few seconds, so the final charge can slightly overshoot the limit. When
-                `run_name` is set and this Actor run was started with a `max_total_charge_usd` set by the user, the
-                limit defaults to the part of that budget not charged by this Actor run nor reserved for its other
-                named child runs, and a higher value is lowered to it. The limit stays reserved until the child run
-                finishes and its charge is known.
+                aborts the run, which takes a few seconds, so the final charge can slightly overshoot the limit.
             restart_on_error: If true, the Actor run process will be restarted whenever it exits with
                 a non-zero status code.
             memory_mbytes: Memory limit for the run, in megabytes. By default, the run uses a memory limit specified
@@ -1075,59 +1255,78 @@ class _ActorType:
             webhooks: Optional ad-hoc webhooks (https://docs.apify.com/webhooks/ad-hoc-webhooks) associated with
                 the Actor run which can be used to receive a notification, e.g. when the Actor finished or failed.
                 If you already have a webhook set up for the Actor or task, you do not have to add it again here.
-            run_name: Optional name of the child run, unique within this Actor run. A named run is recorded in the
-                default key-value store, so after a migration or resurrection of this Actor the same call reattaches
-                to the recorded run. A `SUCCEEDED` run is returned as is, an `ABORTED` or `TIMED-OUT` one is
-                resurrected, and a new run is started only when nothing is recorded under the name, or the recorded
-                run `FAILED` or no longer exists. Using `run_name` to attach to a run of a different Actor, task or
-                with a different input raises a `ValueError`.
-            abort_with_parent: If true, the child run is gracefully aborted when this Actor run is gracefully
-                aborted. It requires `run_name`, and the value is recorded under it, replacing the one from an earlier
-                call. Once this Actor run is being gracefully aborted, a call with it raises a `RuntimeError` and
-                starts, resurrects or reattaches no run. A hard abort, a timeout or a crash of this Actor run leaves
-                the child running.
+            run_name: Optional name of the child run, unique within this Actor run. Every child run is recorded in the
+                child run registry, and a later call with the same name returns the run recorded under it, also after a
+                migration, reboot or resurrection of this Actor. The recorded run is returned in whatever status it is
+                in, and a new run is started only when nothing is recorded under the name, or the recorded run no longer
+                exists. Using `run_name` for a different Actor, task, input, `build`, `force_permission_level` or
+                `webhooks` raises a `ValueError`. An input that is not sent as JSON is not checked, and a warning is
+                logged. With `Configuration.auto_memoize_child_runs`, a call without `run_name` gets an implicit run
+                name derived from these same values, so an identical call returns the recorded run, and an input that is
+                not sent as JSON raises a `TypeError`. `run_name` must have 1 to 63 ASCII letters, digits, hyphens or
+                underscores, or it raises a `ValueError`. It also raises a `ValueError` with child run tracking off.
+                Named child runs are experimental, so their behavior and interface may change in future versions.
+            abort_with_parent: If true, the child run is gracefully aborted when this Actor run receives the `ABORTING`
+                event, or exits with any exit code (`Actor.exit()`, `Actor.fail()`, or leaving `async with Actor`, also
+                with an exception), also after a migration, reboot or resurrection. A forced abort, a timeout, an
+                out-of-memory kill, a process that ends without `Actor.exit()` or the exit after `Actor.reboot()` or
+                `Actor.metamorph()` leaves the child running, and so does a child resurrected outside these methods,
+                e.g. with `client.resurrect()`, since its recorded status stays terminal. For a call with a `run_name`
+                that returns a recorded run, `True` and `False` replace the recorded value and `None` keeps it. Once the
+                child runs are being aborted, a call with it raises a `RuntimeError` instead of starting a new run or
+                returning a recorded active run that is not marked yet. It needs child run tracking and cannot be
+                combined with a custom `token`.
+            wait_for_resources: Whether to retry the start while the account lacks the memory or a concurrent-run slot
+                for the run. The start is retried every 10 seconds. `True` retries until the run starts, and a
+                `timedelta` stops that long after the first rejection and raises the last error. A run that asks for
+                more memory than the account has in total never starts, so `True` retries it forever. A streamed
+                `run_input` that cannot be rewound, such as a generator, is sent only once, so its start is not retried.
+                It has no effect on a call that returns a recorded run. Nothing is recorded while the start is retried.
+                With child run tracking on, once this Actor run is being aborted or is exiting, a start that waits for
+                resources raises a `RuntimeError`.
 
         Returns:
             Info about the started Actor run
         """
-        if abort_with_parent and run_name is None:
-            raise ValueError('`abort_with_parent` requires `run_name`, since only named child runs are tracked.')
+        self._check_child_run_options(run_name=run_name, abort_with_parent=abort_with_parent, token=token)
+
+        if run_name is not None or self.configuration.auto_memoize_child_runs:
+            _warn_child_runs_experimental()
 
         if max_items is not None:
             _warn_max_items_deprecated()
 
         client = self.new_client(token=token) if token else self.apify_client
+        client_webhooks = to_client_representations(webhooks)
 
         actor_client = client.actor(actor_id)
-        start_run = partial(
-            actor_client.start,
-            run_input=run_input,
-            content_type=content_type,
-            build=build,
-            max_items=max_items,
-            restart_on_error=restart_on_error,
-            memory_mbytes=memory_mbytes,
-            run_timeout=self._resolve_run_timeout(timeout),
-            force_permission_level=force_permission_level,
-            webhooks=to_client_representations(webhooks),
-        )
-
-        if run_name is None:
-            return await start_run(max_total_charge_usd=max_total_charge_usd)
-
-        run, _ = await self._find_or_start_child_run(
-            run_name,
+        sent_input, wait_for_resources = resendable_run_input(run_input, wait_for_resources=wait_for_resources)
+        run, _, _ = await self._start_child_run(
+            run_name=run_name,
+            client=client,
+            timeout=timeout,
+            start_run=partial(
+                actor_client.start,
+                run_input=sent_input,
+                content_type=content_type,
+                build=build,
+                max_items=max_items,
+                max_total_charge_usd=max_total_charge_usd,
+                restart_on_error=restart_on_error,
+                memory_mbytes=memory_mbytes,
+                force_permission_level=force_permission_level,
+                webhooks=client_webhooks,
+            ),
             actor_id=actor_id,
             run_input=run_input,
-            client=client,
-            start_run=start_run,
-            build=build,
-            max_items=max_items,
-            max_total_charge_usd=max_total_charge_usd,
-            restart_on_error=restart_on_error,
-            memory_mbytes=memory_mbytes,
-            timeout=timeout,
+            content_type=content_type,
+            options=checksum_run_options(
+                build=build,
+                force_permission_level=force_permission_level,
+                webhooks=client_webhooks,
+            ),
             abort_with_parent=abort_with_parent,
+            wait_for_resources=wait_for_resources,
         )
         return run
 
@@ -1227,7 +1426,7 @@ class _ActorType:
     async def call(
         self,
         actor_id: str,
-        run_input: Any = None,
+        run_input: RunInput | None = None,
         *,
         token: str | None = None,
         content_type: str | None = None,
@@ -1242,7 +1441,8 @@ class _ActorType:
         wait: timedelta | None = None,
         logger: logging.Logger | Literal['default'] | None = 'default',
         run_name: str | None = None,
-        abort_with_parent: bool = False,
+        abort_with_parent: bool | None = None,
+        wait_for_resources: bool | timedelta = False,
     ) -> Run:
         """Start an Actor on the Apify Platform and wait for it to finish before returning.
 
@@ -1250,7 +1450,9 @@ class _ActorType:
 
         Args:
             actor_id: The ID of the Actor to be run.
-            run_input: The input to pass to the Actor run.
+            run_input: The input to pass to the Actor run. A `dict`, or a list or tuple of `dict`s, is serialized to
+                JSON. Bytes, a string, and a stream such as an open file are sent as they are, typically with a
+                `content_type`.
             token: The Apify API token to use for this request (defaults to the `APIFY_TOKEN` environment variable).
             content_type: The content type of the input.
             build: Specifies the Actor build to run. It can be either a build tag or build number. By default,
@@ -1258,11 +1460,7 @@ class _ActorType:
             max_items: Deprecated, use `max_total_charge_usd` instead. Will be removed in version 5.0.0. Works only with
                 legacy pay-per-result Actors.
             max_total_charge_usd: A limit on the total charged amount, in USD. Once the run exceeds it, the platform
-                aborts the run, which takes a few seconds, so the final charge can slightly overshoot the limit. When
-                `run_name` is set and this Actor run was started with a `max_total_charge_usd` set by the user, the
-                limit defaults to the part of that budget not charged by this Actor run nor reserved for its other
-                named child runs, and a higher value is lowered to it. The limit stays reserved until the child run
-                finishes and its charge is known.
+                aborts the run, which takes a few seconds, so the final charge can slightly overshoot the limit.
             restart_on_error: If true, the Actor run process will be restarted whenever it exits with
                 a non-zero status code.
             memory_mbytes: Memory limit for the run, in megabytes. By default, the run uses a memory limit specified
@@ -1279,147 +1477,240 @@ class _ActorType:
             logger: Logger used to redirect logs from the Actor run. Using "default" literal means that a predefined
                 default logger will be used. Setting `None` will disable any log propagation. Passing custom logger
                 will redirect logs to the provided logger.
-            run_name: Optional name of the child run, unique within this Actor run. A named run is recorded in the
-                default key-value store, so after a migration or resurrection of this Actor the same call reattaches
-                to the recorded run. A `SUCCEEDED` run is returned as is, an `ABORTED` or `TIMED-OUT` one is
-                resurrected, and a new run is started only when nothing is recorded under the name, or the recorded
-                run `FAILED` or no longer exists. Using `run_name` to attach to a run of a different Actor, task or
-                with a different input raises a `ValueError`.
-            abort_with_parent: If true, the child run is gracefully aborted when this Actor run is gracefully
-                aborted. It requires `run_name`, and the value is recorded under it, replacing the one from an earlier
-                call. Once this Actor run is being gracefully aborted, a call with it raises a `RuntimeError` and
-                starts, resurrects or reattaches no run. A hard abort, a timeout or a crash of this Actor run leaves
-                the child running.
+            run_name: Optional name of the child run, unique within this Actor run. Every child run is recorded in the
+                child run registry, and a later call with the same name returns the run recorded under it, also after a
+                migration, reboot or resurrection of this Actor. The recorded run is returned in whatever status it is
+                in, and a new run is started only when nothing is recorded under the name, or the recorded run no longer
+                exists. Using `run_name` for a different Actor, task, input, `build`, `force_permission_level` or
+                `webhooks` raises a `ValueError`. An input that is not sent as JSON is not checked, and a warning is
+                logged. With `Configuration.auto_memoize_child_runs`, a call without `run_name` gets an implicit run
+                name derived from these same values, so an identical call returns the recorded run, and an input that is
+                not sent as JSON raises a `TypeError`. `run_name` must have 1 to 63 ASCII letters, digits, hyphens or
+                underscores, or it raises a `ValueError`. It also raises a `ValueError` with child run tracking off.
+                Named child runs are experimental, so their behavior and interface may change in future versions.
+            abort_with_parent: If true, the child run is gracefully aborted when this Actor run receives the `ABORTING`
+                event, or exits with any exit code (`Actor.exit()`, `Actor.fail()`, or leaving `async with Actor`, also
+                with an exception), also after a migration, reboot or resurrection. A forced abort, a timeout, an
+                out-of-memory kill, a process that ends without `Actor.exit()` or the exit after `Actor.reboot()` or
+                `Actor.metamorph()` leaves the child running, and so does a child resurrected outside these methods,
+                e.g. with `client.resurrect()`, since its recorded status stays terminal. For a call with a `run_name`
+                that returns a recorded run, `True` and `False` replace the recorded value and `None` keeps it. Once the
+                child runs are being aborted, a call with it raises a `RuntimeError` instead of starting a new run or
+                returning a recorded active run that is not marked yet. It needs child run tracking and cannot be
+                combined with a custom `token`.
+            wait_for_resources: Whether to retry the start while the account lacks the memory or a concurrent-run slot
+                for the run. The start is retried every 10 seconds. `True` retries until the run starts, and a
+                `timedelta` stops that long after the first rejection and raises the last error. A run that asks for
+                more memory than the account has in total never starts, so `True` retries it forever. A streamed
+                `run_input` that cannot be rewound, such as a generator, is sent only once, so its start is not retried.
+                It has no effect on a call that returns a recorded run. Nothing is recorded while the start is retried.
+                With child run tracking on, once this Actor run is being aborted or is exiting, a start that waits for
+                resources raises a `RuntimeError`.
 
         Returns:
             Info about the started Actor run.
         """
-        if abort_with_parent and run_name is None:
-            raise ValueError('`abort_with_parent` requires `run_name`, since only named child runs are tracked.')
+        self._check_child_run_options(run_name=run_name, abort_with_parent=abort_with_parent, token=token)
+
+        if run_name is not None or self.configuration.auto_memoize_child_runs:
+            _warn_child_runs_experimental()
 
         if max_items is not None:
             _warn_max_items_deprecated()
 
         client = self.new_client(token=token) if token else self.apify_client
+        client_webhooks = to_client_representations(webhooks)
 
         actor_client = client.actor(actor_id)
-
-        if run_name is None:
-            run = await actor_client.call(
-                run_input=run_input,
+        sent_input, wait_for_resources = resendable_run_input(run_input, wait_for_resources=wait_for_resources)
+        started_run, key, is_new = await self._start_child_run(
+            run_name=run_name,
+            client=client,
+            timeout=timeout,
+            start_run=partial(
+                actor_client.start,
+                run_input=sent_input,
                 content_type=content_type,
                 build=build,
                 max_items=max_items,
                 max_total_charge_usd=max_total_charge_usd,
                 restart_on_error=restart_on_error,
                 memory_mbytes=memory_mbytes,
-                run_timeout=self._resolve_run_timeout(timeout),
                 force_permission_level=force_permission_level,
-                webhooks=to_client_representations(webhooks),
-                wait_duration=wait,
-                logger=logger,
-            )
-        else:
-            started_run, is_new = await self._find_or_start_child_run(
-                run_name,
-                actor_id=actor_id,
-                run_input=run_input,
-                client=client,
-                start_run=partial(
-                    actor_client.start,
-                    run_input=run_input,
-                    content_type=content_type,
-                    build=build,
-                    max_items=max_items,
-                    restart_on_error=restart_on_error,
-                    memory_mbytes=memory_mbytes,
-                    run_timeout=self._resolve_run_timeout(timeout),
-                    force_permission_level=force_permission_level,
-                    webhooks=to_client_representations(webhooks),
-                ),
+                webhooks=client_webhooks,
+                # A request that times out is retried, and a retried start request can start a second run.
+                timeout='no_timeout',
+            ),
+            actor_id=actor_id,
+            run_input=run_input,
+            content_type=content_type,
+            options=checksum_run_options(
                 build=build,
-                max_items=max_items,
-                max_total_charge_usd=max_total_charge_usd,
-                restart_on_error=restart_on_error,
-                memory_mbytes=memory_mbytes,
-                timeout=timeout,
-                abort_with_parent=abort_with_parent,
-            )
-            # The earlier attempt of this call already streamed the log of a reattached or resurrected run.
-            run = await self._wait_for_child_run(
-                run_name, client.run(started_run.id), started_run, wait=wait, logger=logger, from_start=is_new
-            )
+                force_permission_level=force_permission_level,
+                webhooks=client_webhooks,
+            ),
+            abort_with_parent=abort_with_parent,
+            wait_for_resources=wait_for_resources,
+        )
+        # A recorded run was started by an earlier call, so only its new log lines are streamed.
+        run = await self._wait_for_child_run(
+            key,
+            client.run(started_run.id),
+            started_run,
+            wait=wait,
+            logger=logger,
+            since=None if is_new else datetime.now(tz=UTC),
+        )
 
         if run is None:
             raise RuntimeError(f'Failed to call Actor with ID "{actor_id}".')
 
         return run
 
-    async def _find_or_start_child_run(
+    def _check_child_run_options(
+        self, *, run_name: str | None, abort_with_parent: bool | None, token: str | None
+    ) -> None:
+        """Validate the child run options of `start`, `call`, `start_task` and `call_task`.
+
+        Raises:
+            ValueError: If `run_name` has an invalid format, an option needs child run tracking and it is off, or
+                `abort_with_parent` comes with a `token`.
+        """
+        if run_name is not None and not RUN_NAME_PATTERN.fullmatch(run_name):
+            raise ValueError(
+                f'`run_name` must have 1 to 63 ASCII letters, digits, hyphens or underscores, got {run_name!r}.'
+            )
+        if not self._child_run_registry.is_enabled and (run_name is not None or abort_with_parent):
+            raise ValueError(
+                '`run_name` and `abort_with_parent` need child run tracking, which is turned off with '
+                '`track_child_runs=False`.'
+            )
+        if abort_with_parent and token is not None:
+            # Tokens are not stored, so a later process of this Actor run could not abort the run.
+            raise ValueError('`abort_with_parent` cannot be combined with a custom `token`.')
+
+    async def _start_child_run(
         self,
-        name: str,
         *,
+        run_name: str | None,
+        client: ApifyClientAsync,
+        start_run: Callable[..., Awaitable[Run]],
+        timeout: timedelta | Literal['inherit'] | None,
         actor_id: str | None = None,
         task_id: str | None = None,
-        run_input: Any,
-        client: ApifyClientAsync,
-        start_run: StartRun,
-        build: str | None,
-        max_items: int | None,
-        max_total_charge_usd: Decimal | None,
-        restart_on_error: bool | None,
-        memory_mbytes: int | None,
-        timeout: timedelta | Literal['inherit'] | None,
-        abort_with_parent: bool,
-    ) -> tuple[Run, bool]:
-        return await self._child_run_registry.find_or_start(
-            name,
+        run_input: Any = None,
+        content_type: str | None = None,
+        options: dict[str, Any],
+        abort_with_parent: bool | None,
+        wait_for_resources: bool | timedelta,
+    ) -> tuple[Run, str | None, bool]:
+        """Start a child run and record it, or return the run recorded under its explicit or implicit run name.
+
+        With `Configuration.auto_memoize_child_runs`, a call without a `run_name` uses the checksum of its request as
+        an implicit run name.
+
+        Returns:
+            The run, its key in the child run registry (`None` with child run tracking off), and whether it was newly
+            started.
+        """
+        # An invalid timeout raises before any lookup, also for a call that returns a recorded run.
+        self._check_run_timeout(timeout)
+
+        def start_run_now() -> Awaitable[Run]:
+            # `inherit` gets the time left when the request goes out, after any wait for the concurrency limit or for
+            # account resources.
+            return start_run(run_timeout=self._resolve_run_timeout(timeout))
+
+        if not self._child_run_registry.is_enabled:
+            run = await start_untracked_run(start_run_now, wait_for_resources=wait_for_resources)
+            return run, None, True
+
+        is_implicit = run_name is None and self.configuration.auto_memoize_child_runs
+        if run_name is None and not is_implicit:
+            run, key = await self._child_run_registry.start(
+                client=client,
+                start_run=start_run_now,
+                abort_with_parent=bool(abort_with_parent),
+                wait_for_resources=wait_for_resources,
+            )
+            return run, key, True
+
+        checksum = checksum_request(
             actor_id=actor_id,
             task_id=task_id,
             run_input=run_input,
-            client=client,
-            start_run=start_run,
-            resurrect_run=lambda run_id, *, max_total_charge_usd: client.run(run_id).resurrect(
-                build=build,
-                memory_mbytes=memory_mbytes,
-                run_timeout=self._resolve_run_timeout(timeout),
-                max_items=max_items,
-                max_total_charge_usd=max_total_charge_usd,
-                restart_on_error=restart_on_error,
-            ),
-            abort_with_parent=abort_with_parent,
-            max_total_charge_usd=max_total_charge_usd,
+            content_type=content_type,
+            options=options,
+            run_name=run_name,
+            require_json_input=is_implicit,
         )
+        key = implicit_key(checksum) if run_name is None else name_key(run_name)
+        run, is_new = await self._child_run_registry.find_or_start(
+            key,
+            checksum=checksum,
+            client=client,
+            start_run=start_run_now,
+            abort_with_parent=abort_with_parent,
+            wait_for_resources=wait_for_resources,
+        )
+        return run, key, is_new
 
     async def _abort_child_runs(self) -> None:
         await self._child_run_registry.abort_runs_with_parent(self.apify_client)
 
     async def _wait_for_child_run(
         self,
-        name: str,
+        key: str | None,
         run_client: RunClientAsync,
         run: Run,
         *,
         wait: timedelta | None,
         logger: logging.Logger | Literal['default'] | None,
-        from_start: bool,
+        since: datetime | None,
     ) -> Run | None:
-        if run.status == 'SUCCEEDED':
+        if run.status in TERMINAL_RUN_STATUSES:
             return run
 
-        if not logger:
-            finished_run = await run_client.wait_for_finish(wait_duration=wait)
-        else:
+        finished_run = await self._wait_for_run(run_client, wait=wait, logger=logger, since=since)
+
+        if key is not None and finished_run is not None:
+            await self._child_run_registry.update(key, finished_run)
+        return finished_run
+
+    async def _wait_for_run(
+        self,
+        run_client: RunClientAsync,
+        *,
+        wait: timedelta | None,
+        logger: logging.Logger | Literal['default'] | None,
+        since: datetime | None,
+    ) -> Run | None:
+        """Wait for a run to finish, and redirect its log and status messages to `logger` meanwhile."""
+        run_id = run_client.resource_id
+        # A second redirect of the same run, e.g. from a concurrent call under the same `run_name`, would repeat
+        # each line of its log.
+        if not logger or run_id in self._runs_with_redirected_log:
+            return await run_client.wait_for_finish(wait_duration=wait)
+
+        self._runs_with_redirected_log.add(run_id)
+        try:
             to_logger = None if logger == 'default' else logger
-            status_redirector = await run_client.get_status_message_watcher(to_logger=to_logger)
-            streamed_log = await run_client.get_streamed_log(to_logger=to_logger, from_start=from_start)
+            try:
+                status_redirector = await run_client.get_status_message_watcher(to_logger=to_logger)
+                streamed_log = await run_client.get_streamed_log(to_logger=to_logger, since=since)
+            except Exception:
+                # The run is already started, so a failed redirect must not hide it from the caller.
+                self.log.warning(
+                    'Failed to redirect the log of the run, waiting for the run without it',
+                    exc_info=True,
+                    extra={'run_id': run_id},
+                )
+                return await run_client.wait_for_finish(wait_duration=wait)
 
             async with status_redirector, streamed_log:
-                finished_run = await run_client.wait_for_finish(wait_duration=wait)
-
-        if finished_run is not None:
-            await self._child_run_registry.update(name, finished_run)
-        return finished_run
+                return await run_client.wait_for_finish(wait_duration=wait)
+        finally:
+            self._runs_with_redirected_log.discard(run_id)
 
     @_ensure_context
     async def start_task(
@@ -1436,7 +1727,8 @@ class _ActorType:
         webhooks: list[Webhook] | None = None,
         token: str | None = None,
         run_name: str | None = None,
-        abort_with_parent: bool = False,
+        abort_with_parent: bool | None = None,
+        wait_for_resources: bool | timedelta = False,
     ) -> Run:
         """Start an Actor task on the Apify Platform.
 
@@ -1455,11 +1747,7 @@ class _ActorType:
             max_items: Deprecated, use `max_total_charge_usd` instead. Will be removed in version 5.0.0. Works only with
                 legacy pay-per-result Actors.
             max_total_charge_usd: A limit on the total charged amount, in USD. Once the run exceeds it, the platform
-                aborts the run, which takes a few seconds, so the final charge can slightly overshoot the limit. When
-                `run_name` is set and this Actor run was started with a `max_total_charge_usd` set by the user, the
-                limit defaults to the part of that budget not charged by this Actor run nor reserved for its other
-                named child runs, and a higher value is lowered to it. The limit stays reserved until the child run
-                finishes and its charge is known.
+                aborts the run, which takes a few seconds, so the final charge can slightly overshoot the limit.
             restart_on_error: If true, the Task run process will be restarted whenever it exits with
                 a non-zero status code.
             memory_mbytes: Memory limit for the run, in megabytes. By default, the run uses a memory limit specified
@@ -1470,56 +1758,69 @@ class _ActorType:
             webhooks: Optional webhooks (https://docs.apify.com/webhooks) associated with the Actor run, which can
                 be used to receive a notification, e.g. when the Actor finished or failed. If you already have
                 a webhook set up for the Actor, you do not have to add it again here.
-            run_name: Optional name of the child run, unique within this Actor run. A named run is recorded in the
-                default key-value store, so after a migration or resurrection of this Actor the same call reattaches
-                to the recorded run. A `SUCCEEDED` run is returned as is, an `ABORTED` or `TIMED-OUT` one is
-                resurrected, and a new run is started only when nothing is recorded under the name, or the recorded
-                run `FAILED` or no longer exists. Using `run_name` to attach to a run of a different Actor, task or
-                with a different input raises a `ValueError`.
-            abort_with_parent: If true, the child run is gracefully aborted when this Actor run is gracefully
-                aborted. It requires `run_name`, and the value is recorded under it, replacing the one from an earlier
-                call. Once this Actor run is being gracefully aborted, a call with it raises a `RuntimeError` and
-                starts, resurrects or reattaches no run. A hard abort, a timeout or a crash of this Actor run leaves
-                the child running.
+            run_name: Optional name of the child run, unique within this Actor run. Every child run is recorded in the
+                child run registry, and a later call with the same name returns the run recorded under it, also after a
+                migration, reboot or resurrection of this Actor. The recorded run is returned in whatever status it is
+                in, and a new run is started only when nothing is recorded under the name, or the recorded run no longer
+                exists. Using `run_name` for a different Actor, task, input, `build`, `force_permission_level` or
+                `webhooks` raises a `ValueError`. An input that is not sent as JSON is not checked, and a warning is
+                logged. With `Configuration.auto_memoize_child_runs`, a call without `run_name` gets an implicit run
+                name derived from these same values, so an identical call returns the recorded run, and an input that is
+                not sent as JSON raises a `TypeError`. `run_name` must have 1 to 63 ASCII letters, digits, hyphens or
+                underscores, or it raises a `ValueError`. It also raises a `ValueError` with child run tracking off.
+                Named child runs are experimental, so their behavior and interface may change in future versions.
+            abort_with_parent: If true, the child run is gracefully aborted when this Actor run receives the `ABORTING`
+                event, or exits with any exit code (`Actor.exit()`, `Actor.fail()`, or leaving `async with Actor`, also
+                with an exception), also after a migration, reboot or resurrection. A forced abort, a timeout, an
+                out-of-memory kill, a process that ends without `Actor.exit()` or the exit after `Actor.reboot()` or
+                `Actor.metamorph()` leaves the child running, and so does a child resurrected outside these methods,
+                e.g. with `client.resurrect()`, since its recorded status stays terminal. For a call with a `run_name`
+                that returns a recorded run, `True` and `False` replace the recorded value and `None` keeps it. Once the
+                child runs are being aborted, a call with it raises a `RuntimeError` instead of starting a new run or
+                returning a recorded active run that is not marked yet. It needs child run tracking and cannot be
+                combined with a custom `token`.
+            wait_for_resources: Whether to retry the start while the account lacks the memory or a concurrent-run slot
+                for the run. The start is retried every 10 seconds. `True` retries until the run starts, and a
+                `timedelta` stops that long after the first rejection and raises the last error. A run that asks for
+                more memory than the account has in total never starts, so `True` retries it forever. It has no effect
+                on a call that returns a recorded run. Nothing is recorded while the start is retried. With child run
+                tracking on, once this Actor run is being aborted or is exiting, a start that waits for resources raises
+                a `RuntimeError`.
 
         Returns:
             Info about the started Actor run.
         """
-        if abort_with_parent and run_name is None:
-            raise ValueError('`abort_with_parent` requires `run_name`, since only named child runs are tracked.')
+        self._check_child_run_options(run_name=run_name, abort_with_parent=abort_with_parent, token=token)
+
+        if run_name is not None or self.configuration.auto_memoize_child_runs:
+            _warn_child_runs_experimental()
 
         if max_items is not None:
             _warn_max_items_deprecated()
 
         client = self.new_client(token=token) if token else self.apify_client
+        client_webhooks = to_client_representations(webhooks)
+
         task_client = client.task(task_id)
-        start_run = partial(
-            task_client.start,
-            task_input=task_input,
-            build=build,
-            max_items=max_items,
-            restart_on_error=restart_on_error,
-            memory_mbytes=memory_mbytes,
-            run_timeout=self._resolve_run_timeout(timeout),
-            webhooks=to_client_representations(webhooks),
-        )
-
-        if run_name is None:
-            return await start_run(max_total_charge_usd=max_total_charge_usd)
-
-        run, _ = await self._find_or_start_child_run(
-            run_name,
+        run, _, _ = await self._start_child_run(
+            run_name=run_name,
+            client=client,
+            timeout=timeout,
+            start_run=partial(
+                task_client.start,
+                task_input=task_input,
+                build=build,
+                max_items=max_items,
+                max_total_charge_usd=max_total_charge_usd,
+                restart_on_error=restart_on_error,
+                memory_mbytes=memory_mbytes,
+                webhooks=client_webhooks,
+            ),
             task_id=task_id,
             run_input=task_input,
-            client=client,
-            start_run=start_run,
-            build=build,
-            max_items=max_items,
-            max_total_charge_usd=max_total_charge_usd,
-            restart_on_error=restart_on_error,
-            memory_mbytes=memory_mbytes,
-            timeout=timeout,
+            options=checksum_run_options(build=build, webhooks=client_webhooks),
             abort_with_parent=abort_with_parent,
+            wait_for_resources=wait_for_resources,
         )
         return run
 
@@ -1537,9 +1838,11 @@ class _ActorType:
         timeout: timedelta | Literal['inherit'] | None = None,
         webhooks: list[Webhook] | None = None,
         wait: timedelta | None = None,
+        logger: logging.Logger | Literal['default'] | None = 'default',
         token: str | None = None,
         run_name: str | None = None,
-        abort_with_parent: bool = False,
+        abort_with_parent: bool | None = None,
+        wait_for_resources: bool | timedelta = False,
     ) -> Run:
         """Start an Actor task on the Apify Platform and wait for it to finish before returning.
 
@@ -1557,11 +1860,7 @@ class _ActorType:
             max_items: Deprecated, use `max_total_charge_usd` instead. Will be removed in version 5.0.0. Works only with
                 legacy pay-per-result Actors.
             max_total_charge_usd: A limit on the total charged amount, in USD. Once the run exceeds it, the platform
-                aborts the run, which takes a few seconds, so the final charge can slightly overshoot the limit. When
-                `run_name` is set and this Actor run was started with a `max_total_charge_usd` set by the user, the
-                limit defaults to the part of that budget not charged by this Actor run nor reserved for its other
-                named child runs, and a higher value is lowered to it. The limit stays reserved until the child run
-                finishes and its charge is known.
+                aborts the run, which takes a few seconds, so the final charge can slightly overshoot the limit.
             restart_on_error: If true, the Task run process will be restarted whenever it exits with
                 a non-zero status code.
             memory_mbytes: Memory limit for the run, in megabytes. By default, the run uses a memory limit specified
@@ -1573,70 +1872,86 @@ class _ActorType:
                 be used to receive a notification, e.g. when the Actor finished or failed. If you already have
                 a webhook set up for the Actor, you do not have to add it again here.
             wait: The maximum time the server waits for the run to finish. If not provided, waits indefinitely.
-            run_name: Optional name of the child run, unique within this Actor run. A named run is recorded in the
-                default key-value store, so after a migration or resurrection of this Actor the same call reattaches
-                to the recorded run. A `SUCCEEDED` run is returned as is, an `ABORTED` or `TIMED-OUT` one is
-                resurrected, and a new run is started only when nothing is recorded under the name, or the recorded
-                run `FAILED` or no longer exists. Using `run_name` to attach to a run of a different Actor, task or
-                with a different input raises a `ValueError`.
-            abort_with_parent: If true, the child run is gracefully aborted when this Actor run is gracefully
-                aborted. It requires `run_name`, and the value is recorded under it, replacing the one from an earlier
-                call. Once this Actor run is being gracefully aborted, a call with it raises a `RuntimeError` and
-                starts, resurrects or reattaches no run. A hard abort, a timeout or a crash of this Actor run leaves
-                the child running.
+            logger: Logger used to redirect logs from the Actor run. Using "default" literal means that a predefined
+                default logger will be used. Setting `None` will disable any log propagation. Passing custom logger
+                will redirect logs to the provided logger. With a logger, the method returns about 6 seconds after
+                the run finishes or `wait` runs out, since the redirect waits that long for the last status message
+                of the run.
+            run_name: Optional name of the child run, unique within this Actor run. Every child run is recorded in the
+                child run registry, and a later call with the same name returns the run recorded under it, also after a
+                migration, reboot or resurrection of this Actor. The recorded run is returned in whatever status it is
+                in, and a new run is started only when nothing is recorded under the name, or the recorded run no longer
+                exists. Using `run_name` for a different Actor, task, input, `build`, `force_permission_level` or
+                `webhooks` raises a `ValueError`. An input that is not sent as JSON is not checked, and a warning is
+                logged. With `Configuration.auto_memoize_child_runs`, a call without `run_name` gets an implicit run
+                name derived from these same values, so an identical call returns the recorded run, and an input that is
+                not sent as JSON raises a `TypeError`. `run_name` must have 1 to 63 ASCII letters, digits, hyphens or
+                underscores, or it raises a `ValueError`. It also raises a `ValueError` with child run tracking off.
+                Named child runs are experimental, so their behavior and interface may change in future versions.
+            abort_with_parent: If true, the child run is gracefully aborted when this Actor run receives the `ABORTING`
+                event, or exits with any exit code (`Actor.exit()`, `Actor.fail()`, or leaving `async with Actor`, also
+                with an exception), also after a migration, reboot or resurrection. A forced abort, a timeout, an
+                out-of-memory kill, a process that ends without `Actor.exit()` or the exit after `Actor.reboot()` or
+                `Actor.metamorph()` leaves the child running, and so does a child resurrected outside these methods,
+                e.g. with `client.resurrect()`, since its recorded status stays terminal. For a call with a `run_name`
+                that returns a recorded run, `True` and `False` replace the recorded value and `None` keeps it. Once the
+                child runs are being aborted, a call with it raises a `RuntimeError` instead of starting a new run or
+                returning a recorded active run that is not marked yet. It needs child run tracking and cannot be
+                combined with a custom `token`.
+            wait_for_resources: Whether to retry the start while the account lacks the memory or a concurrent-run slot
+                for the run. The start is retried every 10 seconds. `True` retries until the run starts, and a
+                `timedelta` stops that long after the first rejection and raises the last error. A run that asks for
+                more memory than the account has in total never starts, so `True` retries it forever. It has no effect
+                on a call that returns a recorded run. Nothing is recorded while the start is retried. With child run
+                tracking on, once this Actor run is being aborted or is exiting, a start that waits for resources raises
+                a `RuntimeError`.
 
         Returns:
             Info about the started Actor run.
         """
-        if abort_with_parent and run_name is None:
-            raise ValueError('`abort_with_parent` requires `run_name`, since only named child runs are tracked.')
+        self._check_child_run_options(run_name=run_name, abort_with_parent=abort_with_parent, token=token)
+
+        if run_name is not None or self.configuration.auto_memoize_child_runs:
+            _warn_child_runs_experimental()
 
         if max_items is not None:
             _warn_max_items_deprecated()
 
         client = self.new_client(token=token) if token else self.apify_client
+        client_webhooks = to_client_representations(webhooks)
 
         task_client = client.task(task_id)
-
-        if run_name is None:
-            run = await task_client.call(
+        started_run, key, is_new = await self._start_child_run(
+            run_name=run_name,
+            client=client,
+            timeout=timeout,
+            start_run=partial(
+                task_client.start,
                 task_input=task_input,
                 build=build,
                 max_items=max_items,
                 max_total_charge_usd=max_total_charge_usd,
                 restart_on_error=restart_on_error,
                 memory_mbytes=memory_mbytes,
-                run_timeout=self._resolve_run_timeout(timeout),
-                webhooks=to_client_representations(webhooks),
-                wait_duration=wait,
-            )
-        else:
-            started_run, _ = await self._find_or_start_child_run(
-                run_name,
-                task_id=task_id,
-                run_input=task_input,
-                client=client,
-                start_run=partial(
-                    task_client.start,
-                    task_input=task_input,
-                    build=build,
-                    max_items=max_items,
-                    restart_on_error=restart_on_error,
-                    memory_mbytes=memory_mbytes,
-                    run_timeout=self._resolve_run_timeout(timeout),
-                    webhooks=to_client_representations(webhooks),
-                ),
-                build=build,
-                max_items=max_items,
-                max_total_charge_usd=max_total_charge_usd,
-                restart_on_error=restart_on_error,
-                memory_mbytes=memory_mbytes,
-                timeout=timeout,
-                abort_with_parent=abort_with_parent,
-            )
-            run = await self._wait_for_child_run(
-                run_name, client.run(started_run.id), started_run, wait=wait, logger=None, from_start=False
-            )
+                webhooks=client_webhooks,
+                # A request that times out is retried, and a retried start request can start a second run.
+                timeout='no_timeout',
+            ),
+            task_id=task_id,
+            run_input=task_input,
+            options=checksum_run_options(build=build, webhooks=client_webhooks),
+            abort_with_parent=abort_with_parent,
+            wait_for_resources=wait_for_resources,
+        )
+        # A recorded run was started by an earlier call, so only its new log lines are streamed.
+        run = await self._wait_for_child_run(
+            key,
+            client.run(started_run.id),
+            started_run,
+            wait=wait,
+            logger=logger,
+            since=None if is_new else datetime.now(tz=UTC),
+        )
 
         if run is None:
             raise RuntimeError(f'Failed to call Task with ID "{task_id}".')
@@ -1647,7 +1962,7 @@ class _ActorType:
     async def metamorph(
         self,
         target_actor_id: str,
-        run_input: Any = None,
+        run_input: RunInput | None = None,
         *,
         target_actor_build: str | None = None,
         content_type: str | None = None,
@@ -1657,11 +1972,16 @@ class _ActorType:
 
         The platform stops the current Actor container and starts a new container with the new Actor instead. All
         the default storages are preserved, and the new input is stored under the `INPUT-METAMORPH-1` key in the same
-        default key-value store.
+        default key-value store. The target Actor also gets the child runs this Actor run recorded. Before the
+        metamorph, this method waits up to 10 seconds for the child run starts that are already sent, and it holds
+        back the ones that are not sent yet. If the metamorph request fails, they go out again. Otherwise, they wait
+        until the container stops, or raise a `RuntimeError` if this Actor exits first.
 
         Args:
             target_actor_id: ID of the target Actor that the run should be transformed into
-            run_input: The input to pass to the new run.
+            run_input: The input to pass to the new run. A `dict`, or a list or tuple of `dict`s, is serialized to JSON.
+                Bytes, a string, and a stream such as an open file are sent as they are, typically with a
+                `content_type`.
             target_actor_build: The build of the target Actor. It can be either a build tag or build number.
                 By default, the run uses the build specified in the default run configuration for the target Actor
                 (typically the latest build).
@@ -1679,13 +1999,24 @@ class _ActorType:
         if not self.configuration.actor_run_id:
             raise RuntimeError('actor_run_id cannot be None when running on the Apify platform.')
 
-        self.log.debug(f'Metamorphing the Actor run into target Actor {target_actor_id!r}.')
-        await self.apify_client.run(self.configuration.actor_run_id).metamorph(
-            target_actor_id=target_actor_id,
-            run_input=run_input,
-            target_actor_build=target_actor_build,
-            content_type=content_type,
-        )
+        # The target Actor inherits the child run registry, so every run started here needs its record first. No new
+        # start request goes out from here on, since this process can stop before it records the run.
+        self._child_run_registry.pause_starts()
+        try:
+            await self._child_run_registry.wait_for_starts_in_flight()
+
+            self.log.debug('Metamorphing the Actor run into target Actor %r.', target_actor_id)
+            await self.apify_client.run(self.configuration.actor_run_id).metamorph(
+                target_actor_id=target_actor_id,
+                run_input=run_input,
+                target_actor_build=target_actor_build,
+                content_type=content_type,
+            )
+        except BaseException:
+            self._child_run_registry.resume_starts()
+            raise
+
+        self._is_metamorphing = True
 
         if custom_after_sleep:
             await asyncio.sleep(custom_after_sleep.total_seconds())
@@ -1699,7 +2030,11 @@ class _ActorType:
     ) -> None:
         """Internally reboot this Actor.
 
-        The system stops the current container and starts a new one, with the same run ID and default storages.
+        The system stops the current container and starts a new one, with the same run ID and default storages. The
+        recorded child runs keep running, and the new container gets them back from the child run registry. Before
+        the reboot, this method waits up to 10 seconds for the child run starts that are already sent, and it holds
+        back the ones that are not sent yet. If the reboot request fails, they go out again. Otherwise, they wait
+        until the container stops, or raise a `RuntimeError` if this Actor exits first.
 
         Args:
             event_listeners_timeout: How long should the Actor wait for Actor event listeners to finish before exiting.
@@ -1720,6 +2055,7 @@ class _ActorType:
             custom_after_sleep = self.configuration.metamorph_after_sleep
 
         self._is_rebooting = True
+        starts_paused = False
 
         try:
             # Call all the listeners for the PERSIST_STATE and MIGRATING events, and wait for them to finish.
@@ -1749,11 +2085,19 @@ class _ActorType:
             except TimeoutError:
                 self.log.warning('Pre-reboot event listeners did not finish within timeout; proceeding with reboot')
 
+            # The next process gets the child runs back from the registry, so every started run needs its record. No
+            # new start request goes out from here on, since this process can stop before it records the run.
+            self._child_run_registry.pause_starts()
+            starts_paused = True
+            await self._child_run_registry.wait_for_starts_in_flight()
+
             self.log.debug('Rebooting the Actor run.')
             await self.apify_client.run(self.configuration.actor_run_id).reboot()
         except BaseException:
             # Reset the flag so that a failed or cancelled reboot can be retried.
             self._is_rebooting = False
+            if starts_paused:
+                self._child_run_registry.resume_starts()
             raise
 
         if custom_after_sleep:
@@ -1776,12 +2120,7 @@ class _ActorType:
                 Will be removed in version 5.0.0.
         """
         if idempotency_key is not None:
-            warnings.warn(
-                'Passing `idempotency_key` to `Actor.add_webhook()` is deprecated and will be removed in version '
-                '5.0.0. Set it on the `Webhook` instance instead.',
-                DeprecationWarning,
-                stacklevel=2,
-            )
+            _warn_webhook_idempotency_key_deprecated()
 
         if not self.is_at_home():
             self.log.warning('Actor.add_webhook() is only supported when running on the Apify platform.')
@@ -1813,34 +2152,41 @@ class _ActorType:
     ) -> Run | None:
         """Set the status message for the current Actor run.
 
+        The status message is cosmetic, so a failed or timed-out update is logged as a warning and never raises.
+
         Args:
             status_message: The status message to set to the run.
             is_terminal: Set this flag to True if this is the final status message of the Actor run.
 
         Returns:
-            The updated Actor run object.
+            The updated Actor run object, or `None` when no run was updated: when running locally, or when the update
+            failed or timed out.
         """
         if not self.is_at_home():
             title = 'Terminal status message' if is_terminal else 'Status message'
-            self.log.info(f'[{title}]: {status_message}')
+            self.log.info('[%s]: %s', title, status_message)
             return None
 
         # If is_at_home() is True, config.actor_run_id is always set
-        if not self.configuration.actor_run_id:
+        run_id = self.configuration.actor_run_id
+        if not run_id:
             raise RuntimeError('actor_run_id cannot be None when running on the Apify platform.')
 
-        run_client = self.apify_client.run(self.configuration.actor_run_id)
-        run = await run_client.update(
-            status_message=status_message,
-            is_status_message_terminal=is_terminal,
-        )
+        run_client = self.apify_client.run(run_id)
+        update = run_client.update(status_message=status_message, is_status_message_terminal=is_terminal)
 
-        if run is None:
-            raise RuntimeError(
-                f'Failed to set status message for Actor run with ID "{self.configuration.actor_run_id}".'
+        try:
+            return await asyncio.wait_for(update, STATUS_MESSAGE_UPDATE_TIMEOUT.total_seconds())
+        except TimeoutError:
+            self.log.warning(
+                'Failed to set status message for Actor run with ID "%s": the update timed out after %gs.',
+                run_id,
+                STATUS_MESSAGE_UPDATE_TIMEOUT.total_seconds(),
             )
+        except Exception as exc:
+            self.log.warning('Failed to set status message for Actor run with ID "%s": %s', run_id, exc)
 
-        return run
+        return None
 
     @_ensure_context
     async def create_proxy_configuration(
@@ -1877,7 +2223,8 @@ class _ActorType:
 
         Returns:
             ProxyConfiguration object with the passed configuration, or None, if no proxy should be used based
-            on the configuration.
+            on the configuration, or if Apify Proxy was requested in a local run that cannot use it, for example
+            because no password is available or the proxy access is denied.
         """
         if actor_proxy_input is not None:
             if actor_proxy_input.get('useApifyProxy', False):
@@ -1900,7 +2247,9 @@ class _ActorType:
             _apify_client=self._apify_client,
         )
 
-        await proxy_configuration.initialize()
+        is_proxy_usable = await proxy_configuration.initialize()
+        if not is_proxy_usable:
+            return None
 
         return proxy_configuration
 
@@ -1934,16 +2283,13 @@ class _ActorType:
 
         Messages that arrive once the Actor is exiting are dropped, and the terminal message waits for an update that
         is already in flight, so no forwarded message can overwrite the terminal one. Each update is bounded by
-        `CRAWLER_STATUS_FORWARDING_TIMEOUT`, so a slow or unavailable API can't hold up the crawler or the Actor exit.
+        `STATUS_MESSAGE_UPDATE_TIMEOUT`, so a slow or unavailable API can't hold up the crawler or the Actor exit.
         """
         try:
             async with self._status_message_lock:
                 if self._is_exiting:
                     return
-                await asyncio.wait_for(
-                    self.set_status_message(event_data.message),
-                    timeout=CRAWLER_STATUS_FORWARDING_TIMEOUT.total_seconds(),
-                )
+                await self.set_status_message(event_data.message)
         except Exception:
             self.log.warning('Failed to forward the crawler status message to the Actor run', exc_info=True)
 
@@ -1976,19 +2322,20 @@ class _ActorType:
         return True
 
     @staticmethod
-    async def _read_input_from_working_directory(input_key: str) -> Any:
-        """Read the Actor input from a `<input_key>` or `<input_key>.json` file in the current working directory."""
-        candidates = [Path.cwd() / input_key, Path.cwd() / f'{input_key}.json']
+    async def _find_input_file(input_key: str, directory: Path, label: str) -> Path | None:
+        """Find the `<input_key>` or `<input_key>.json` input file in the given directory, if there is one."""
+        candidates = [directory / input_key, directory / f'{input_key}.json']
         found = [path for path in candidates if await asyncio.to_thread(path.is_file)]
 
         if len(found) > 1:
             names = ', '.join(f'"{path.name}"' for path in found)
-            raise RuntimeError(f'Found multiple input files in the working directory: {names}. Keep only one of them.')
+            raise RuntimeError(f'Found multiple input files in the {label}: {names}. Keep only one of them.')
 
-        if not found:
-            return None
+        return found[0] if found else None
 
-        input_path = found[0]
+    @staticmethod
+    async def _read_input_file(input_path: Path, input_key: str) -> Any:
+        """Read the Actor input from the given `<input_key>` or `<input_key>.json` input file."""
         content = await asyncio.to_thread(input_path.read_bytes)
 
         try:
@@ -2000,10 +2347,16 @@ class _ActorType:
 
     def _resolve_run_timeout(self, timeout: timedelta | Literal['inherit'] | None) -> timedelta | None:
         """Resolve the `timeout` argument of the methods running other Actors into the run timeout for the API."""
+        self._check_run_timeout(timeout)
         if timeout == 'inherit':
             return self._get_remaining_time()
-        if timeout is None or isinstance(timeout, timedelta):
-            return timeout
+        return timeout
+
+    @staticmethod
+    def _check_run_timeout(timeout: object) -> None:
+        """Raise a `ValueError` if `timeout` is not a valid `timeout` argument of the methods running other Actors."""
+        if timeout is None or timeout == 'inherit' or isinstance(timeout, timedelta):
+            return
         raise ValueError(f'Invalid timeout {timeout!r}: expected `None`, `"inherit"`, or a `timedelta`.')
 
     def _get_remaining_time(self) -> timedelta | None:

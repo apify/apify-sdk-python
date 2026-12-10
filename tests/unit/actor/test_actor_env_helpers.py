@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import random
 import string
+import warnings
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
+import pytest
 from pydantic_core import TzInfo
 
 from apify import Actor
@@ -30,6 +32,7 @@ FLOAT_ENV_VARS: list[ActorEnvVars | ApifyEnvVars] = [
 ]
 
 BOOL_ENV_VARS: list[ApifyEnvVars] = [
+    ApifyEnvVars.AUTO_MEMOIZE_CHILD_RUNS,
     ApifyEnvVars.DISABLE_BROWSER_SANDBOX,
     ApifyEnvVars.HEADLESS,
     ApifyEnvVars.IS_AT_HOME,
@@ -81,8 +84,6 @@ COMMA_SEPARATED_LIST_ENV_VARS: list[ActorEnvVars] = [
 
 if TYPE_CHECKING:
     from pathlib import Path
-
-    import pytest
 
 
 async def test_actor_is_not_at_home_when_local() -> None:
@@ -199,6 +200,31 @@ async def test_get_env_with_randomized_env_vars(monkeypatch: pytest.MonkeyPatch,
     expected_get_env[ApifyEnvVars.CHARGED_ACTOR_EVENT_COUNTS.name.lower()] = None
 
     await Actor.init()
-    assert Actor.get_env() == expected_get_env
+    with pytest.warns(FutureWarning, match=r'`Actor.get_env\(\)` is deprecated'):
+        env = Actor.get_env()
+    assert env == expected_get_env
 
     await Actor.exit()
+
+
+async def test_get_env_warns_about_deprecation() -> None:
+    """`Actor.get_env()` emits a `FutureWarning` that recommends `Actor.configuration` and points at the caller."""
+    async with Actor:
+        with pytest.warns(FutureWarning, match=r'`Actor.get_env\(\)` is deprecated.*`Actor.configuration`') as record:
+            Actor.get_env()
+
+    # The garbage collector can emit unrelated warnings, e.g. a `ResourceWarning`, inside the block.
+    future_warnings = [warning for warning in record if warning.category is FutureWarning]
+    assert len(future_warnings) == 1
+    assert future_warnings[0].filename == __file__
+
+
+async def test_get_env_warns_about_deprecation_once() -> None:
+    """Calling `Actor.get_env()` again, also from a different line, emits no second deprecation warning."""
+    async with Actor:
+        with pytest.warns(FutureWarning, match=r'`Actor.get_env\(\)` is deprecated'):
+            Actor.get_env()
+
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', FutureWarning)
+            Actor.get_env()

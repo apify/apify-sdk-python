@@ -62,7 +62,7 @@ async def test_basic_proxy_configuration_creation(
     assert proxy_configuration._password == DUMMY_PASSWORD
     assert proxy_configuration._country_code == country_code
 
-    assert len(patched_apify_client.calls['user']['get']) == 1  # ty: ignore[unresolved-attribute]
+    assert len(patched_apify_client.calls['user']['get']) == 1  # ty: ignore[missing-attribute]
     assert call_mock.call_count == 1
 
     await Actor.exit()
@@ -161,7 +161,41 @@ async def test_proxy_configuration_with_actor_proxy_input(
         == f'http://groups-{"+".join(groups)},country-{country_code}_{subdivision}:{DUMMY_PASSWORD}@proxy.apify.com:8000'
     )
 
-    assert len(patched_apify_client.calls['user']['get']) == 3  # ty: ignore[unresolved-attribute]
+    assert len(patched_apify_client.calls['user']['get']) == 3  # ty: ignore[missing-attribute]
     assert call_mock.call_count == 3
 
     await Actor.exit()
+
+
+async def test_create_proxy_configuration_without_password_locally(
+    monkeypatch: pytest.MonkeyPatch, httpserver: HTTPServer
+) -> None:
+    """Locally, requesting Apify Proxy without a password yields no proxy configuration."""
+    monkeypatch.delenv(ApifyEnvVars.PROXY_PASSWORD.value, raising=False)
+    monkeypatch.delenv(ApifyEnvVars.TOKEN.value, raising=False)
+    dummy_proxy_status_url = str(httpserver.url_for('/')).removesuffix('/')
+    monkeypatch.setenv(ApifyEnvVars.PROXY_STATUS_URL.value, dummy_proxy_status_url)
+
+    async with Actor:
+        proxy_configuration = await Actor.create_proxy_configuration(groups=['GROUP1'])
+
+    assert proxy_configuration is None
+    assert len(httpserver.log) == 0
+
+
+@pytest.mark.usefixtures('patched_impit_client')
+async def test_create_proxy_configuration_when_not_connected_locally(
+    monkeypatch: pytest.MonkeyPatch, httpserver: HTTPServer
+) -> None:
+    """Locally, a denied Apify Proxy access yields no proxy configuration."""
+    dummy_proxy_status_url = str(httpserver.url_for('/')).removesuffix('/')
+    monkeypatch.setenv(ApifyEnvVars.PROXY_STATUS_URL.value, dummy_proxy_status_url)
+    httpserver.expect_oneshot_request('/').respond_with_json(
+        {'connected': False, 'connectionError': 'DUMMY_CONNECTION_ERROR'},
+        status=200,
+    )
+
+    async with Actor:
+        proxy_configuration = await Actor.create_proxy_configuration(password=DUMMY_PASSWORD)
+
+    assert proxy_configuration is None

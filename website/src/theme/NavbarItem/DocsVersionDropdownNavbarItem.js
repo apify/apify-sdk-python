@@ -21,7 +21,6 @@ function getApiLinks(props, pathname, baseUrl) {
     }
 }
 
-/* eslint-disable react/prop-types */
 export default function DocsVersionDropdownNavbarItem({
     mobile,
     docsPluginId,

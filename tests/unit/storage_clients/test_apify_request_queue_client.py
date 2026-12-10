@@ -159,8 +159,10 @@ def test_unique_key_to_request_id_consistency() -> None:
 
 @pytest.mark.parametrize(
     ('stats', 'expected_read_count'),
-    [(None, None), ({'readCount': 5}, 5)],
-    ids=['none_coerced_to_default', 'populated_passed_through'],
+    [
+        pytest.param(None, None, id='none-coerced-to-default'),
+        pytest.param({'readCount': 5}, 5, id='populated-passed-through'),
+    ],
 )
 def test_metadata_stats_validation(stats: dict | None, expected_read_count: int | None) -> None:
     """A `stats: None` payload (as `open()` produces via `model_dump`) defaults; a populated one passes through."""
@@ -186,18 +188,11 @@ def test_metadata_stats_validation(stats: dict | None, expected_read_count: int 
 @pytest.mark.parametrize(
     ('unique_key', 'expected_request_id'),
     [
-        ('abc', 'ungWv48BzpBQUDe'),
-        ('uniqueKey', 'xiWPs083cree7mH'),
-        ('', '47DEQpj8HBSaTIm'),
-        ('测试中文', 'lKPdJkdvw8MXEUp'),
-        ('test+/=', 'XZRQjhoG0yjfnYD'),
-    ],
-    ids=[
-        'basic_abc',
-        'keyword_uniqueKey',
-        'empty_string',
-        'non_ascii_characters',
-        'url_unsafe_characters',
+        pytest.param('abc', 'ungWv48BzpBQUDe', id='basic-abc'),
+        pytest.param('uniqueKey', 'xiWPs083cree7mH', id='keyword-unique-key'),
+        pytest.param('', '47DEQpj8HBSaTIm', id='empty-string'),
+        pytest.param('测试中文', 'lKPdJkdvw8MXEUp', id='non-ascii-characters'),
+        pytest.param('test+/=', 'XZRQjhoG0yjfnYD', id='url-unsafe-characters'),
     ],
 )
 def test_unique_key_to_request_id_matches_known_values(unique_key: str, expected_request_id: str) -> None:
@@ -208,11 +203,10 @@ def test_unique_key_to_request_id_matches_known_values(unique_key: str, expected
 @pytest.mark.parametrize(
     ('in_progress_count', 'expected_limit'),
     [
-        (0, 200),
-        (300, 500),
-        (900, ApifyRequestQueueSingleClient._MAX_HEAD_ITEMS),
+        pytest.param(0, 200, id='no-in-progress'),
+        pytest.param(300, 500, id='pads-by-in-progress'),
+        pytest.param(900, ApifyRequestQueueSingleClient._MAX_HEAD_ITEMS, id='caps-at-max-head-items'),
     ],
-    ids=['no_in_progress', 'pads_by_in_progress', 'caps_at_max_head_items'],
 )
 async def test_list_head_limit(in_progress_count: int, expected_limit: int) -> None:
     client, api_client = _make_single_client()
@@ -237,7 +231,7 @@ async def test_list_head_limit(in_progress_count: int, expected_limit: int) -> N
 # re-sending it, yet is only told the request is present once the platform actually accepts it.
 
 
-@pytest.mark.parametrize('access', ['single', 'shared'])
+@pytest.mark.parametrize('access', [pytest.param('single', id='single'), pytest.param('shared', id='shared')])
 async def test_failed_batch_add_does_not_poison_dedup_cache(access: str) -> None:
     """A failed `batch_add_requests` leaves no cached entry, so a retry still reaches the platform."""
     client, api_client = _make_single_client() if access == 'single' else _make_shared_client()
@@ -281,7 +275,7 @@ async def _start_first_then_concurrent_producer(
     return first, second
 
 
-@pytest.mark.parametrize('access', ['single', 'shared'])
+@pytest.mark.parametrize('access', [pytest.param('single', id='single'), pytest.param('shared', id='shared')])
 async def test_concurrent_add_failure_does_not_falsely_dedupe(access: str) -> None:
     """While one producer's `batch_add_requests` is in flight and then fails, a concurrent producer of the same
     request must not report false success: the request is returned unprocessed (so the caller retries it)."""
@@ -322,7 +316,7 @@ async def test_concurrent_add_failure_does_not_falsely_dedupe(access: str) -> No
     assert request_id not in client._requests_cache
 
 
-@pytest.mark.parametrize('access', ['single', 'shared'])
+@pytest.mark.parametrize('access', [pytest.param('single', id='single'), pytest.param('shared', id='shared')])
 async def test_concurrent_add_deduplicates_against_in_flight(access: str) -> None:
     """A concurrent producer of an in-flight request deduplicates against it: only one `batch_add_requests` call
     is made, and once it succeeds the concurrent producer is told the request is already present."""
@@ -359,7 +353,7 @@ async def test_concurrent_add_deduplicates_against_in_flight(access: str) -> Non
     assert second_response.unprocessed_requests == []
 
 
-@pytest.mark.parametrize('access', ['single', 'shared'])
+@pytest.mark.parametrize('access', [pytest.param('single', id='single'), pytest.param('shared', id='shared')])
 async def test_partial_unprocessed_commits_only_accepted_requests(access: str) -> None:
     """When the platform accepts only part of a batch, only the accepted requests are cached. The rejected one
     leaves no entry behind, so a later retry re-sends it while the accepted one is deduped locally."""
@@ -431,8 +425,8 @@ async def test_shared_batch_add_reported_already_handled_needs_no_confirmation()
 @pytest.mark.parametrize(
     'platform_request_visible',
     [
-        pytest.param(True, id='still_pending'),
-        pytest.param(False, id='not_yet_visible'),
+        pytest.param(True, id='still-pending'),
+        pytest.param(False, id='not-yet-visible'),
     ],
 )
 async def test_shared_is_finished_false_while_known_request_unhandled(*, platform_request_visible: bool) -> None:
@@ -818,6 +812,77 @@ async def test_fetch_next_request_skips_when_lock_not_reacquired() -> None:
     assert first is None
     assert second is not None
     assert second.unique_key == request.unique_key
+
+
+async def test_fetch_next_request_retries_locked_request_not_found_yet() -> None:
+    """A locked request that `get_request` cannot find yet is returned by the next fetch."""
+    client, api_client = _make_shared_client()
+    request = Request.from_url('https://example.com/1')
+    future = datetime.now(tz=UTC) + timedelta(seconds=180)
+
+    # Like the platform, the head lists the request once; later listings skip it while this client holds the lock.
+    api_client.list_and_lock_head = AsyncMock(
+        side_effect=chain(
+            [_locked_head([_locked_item(request, lock_expires_at=future)])],
+            repeat(_empty_locked_head(queue_has_locked_requests=True)),
+        )
+    )
+    api_client.get_request = AsyncMock(side_effect=[None, _client_request(request, handled_at=None)])
+
+    first = await client.fetch_next_request()
+    second = await client.fetch_next_request()
+
+    assert first is None
+    assert second is not None
+    assert second.unique_key == request.unique_key
+
+
+async def test_fetch_next_request_retries_uncached_request_not_found_yet() -> None:
+    """A locked request evicted from the cache that `get_request` cannot find yet is retried by a later fetch."""
+    api_client = AsyncMock()
+    metadata = _make_metadata()
+    # A single-entry cache makes listing the second request evict the first.
+    client = ApifyRequestQueueSharedClient(
+        api_client=api_client,
+        metadata=metadata,
+        cache_size=1,
+        metadata_getter=AsyncMock(return_value=metadata),
+    )
+    evicted = Request.from_url('https://example.com/1')
+    cached = Request.from_url('https://example.com/2')
+    evicted_id = unique_key_to_request_id(evicted.unique_key)
+    future = datetime.now(tz=UTC) + timedelta(seconds=180)
+
+    api_client.list_and_lock_head = AsyncMock(
+        side_effect=chain(
+            [
+                _locked_head(
+                    [_locked_item(evicted, lock_expires_at=future), _locked_item(cached, lock_expires_at=future)]
+                )
+            ],
+            repeat(_empty_locked_head(queue_has_locked_requests=True)),
+        )
+    )
+    api_client.prolong_request_lock = AsyncMock(return_value=RequestLockInfo(lock_expires_at=future))
+    evicted_lookups = iter([None, _client_request(evicted, handled_at=None), _client_request(evicted, handled_at=None)])
+    api_client.get_request = AsyncMock(
+        side_effect=lambda request_id: (
+            next(evicted_lookups) if request_id == evicted_id else _client_request(cached, handled_at=None)
+        )
+    )
+
+    first = await client.fetch_next_request()
+    second = await client.fetch_next_request()
+    # Only the evicted ID is left in the local head; the crawler fetches again only while the RQ reports non-empty.
+    empty_before_third = await client.is_empty()
+    third = await client.fetch_next_request()
+
+    assert first is None
+    assert second is not None
+    assert second.unique_key == cached.unique_key
+    assert empty_before_third is False
+    assert third is not None
+    assert third.unique_key == evicted.unique_key
 
 
 async def test_is_finished_false_while_request_in_progress() -> None:

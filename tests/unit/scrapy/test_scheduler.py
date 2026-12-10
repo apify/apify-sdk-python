@@ -94,7 +94,7 @@ def stub_scheduler_dependencies(monkeypatch: pytest.MonkeyPatch) -> mock.Mock:
     Returns the Actor double, for the tests that care about what the scheduler registers with it.
     """
     actor = mock.Mock()
-    monkeypatch.setattr('apify.scrapy.scheduler.is_asyncio_reactor_installed', lambda: True)
+    monkeypatch.setattr('apify.scrapy.scheduler.is_asyncio_available', lambda: True)
     monkeypatch.setattr('apify.scrapy.scheduler.AsyncThread', mock.Mock(side_effect=fake_async_thread))
     monkeypatch.setattr('apify.scrapy.scheduler.Actor', actor)
 
@@ -134,6 +134,25 @@ def scheduler(
     scheduler._rq = rq
 
     return scheduler
+
+
+@pytest.mark.parametrize(
+    ('is_asyncio_available', 'message'),
+    [
+        pytest.param(mock.Mock(return_value=False), 'requires the asyncio Twisted reactor', id='non-asyncio-reactor'),
+        pytest.param(
+            mock.Mock(side_effect=RuntimeError),
+            'neither an installed Twisted reactor nor a running asyncio loop',
+            id='no-reactor-and-no-loop',
+        ),
+    ],
+)
+def test_init_requires_asyncio(monkeypatch: pytest.MonkeyPatch, is_asyncio_available: mock.Mock, message: str) -> None:
+    """The scheduler raises `ValueError` naming the missing piece when Scrapy cannot run asyncio code."""
+    monkeypatch.setattr('apify.scrapy.scheduler.is_asyncio_available', is_asyncio_available)
+
+    with pytest.raises(ValueError, match=message):
+        ApifyScheduler()
 
 
 def test_has_pending_requests_reflects_queue_state(scheduler: ApifyScheduler, rq: mock.AsyncMock) -> None:
@@ -203,6 +222,7 @@ def test_next_request_skips_request_that_fails_to_convert(
     # The malformed request is skipped instead of crashing the whole run.
     assert result is None
     assert 'skipping it' in caplog.text
+    assert 'this is not a correctly encoded Scrapy request' not in caplog.text
 
     # Even though conversion failed, the unrecoverable entry is still marked as handled (consumed), so
     # the queue does not keep handing it back forever.
@@ -212,7 +232,7 @@ def test_next_request_skips_request_that_fails_to_convert(
 def test_next_request_returns_converted_request(scheduler: ApifyScheduler, rq: mock.AsyncMock) -> None:
     """A valid RQ entry is reconstructed into a Scrapy request and left unhandled until Scrapy is done."""
     apify_request = ApifyRequest(
-        url='https://example.com',
+        url='https://example.com/',
         method='GET',
         unique_key='https://example.com',
         user_data={},
@@ -354,8 +374,8 @@ def test_has_pending_requests_waits_for_the_non_blocking_updates(
 @pytest.mark.parametrize(
     'busy_kwarg',
     [
-        pytest.param('downloader_busy', id='busy in the downloader'),
-        pytest.param('scraper_busy', id='busy in the scraper slot'),
+        pytest.param('downloader_busy', id='busy-in-the-downloader'),
+        pytest.param('scraper_busy', id='busy-in-the-scraper-slot'),
     ],
 )
 def test_close_reclaims_requests_scrapy_never_finished(
@@ -403,6 +423,9 @@ def test_close_reclaims_the_other_requests_after_a_failed_reclaim(
     assert rq.reclaim_request.call_count == 2
     errors = [record for record in caplog.records if record.levelno >= logging.ERROR]
     assert len(errors) == 1
+    assert errors[0].getMessage() == (
+        f'Failed to reclaim the request {APIFY_REQUESTS[0].unique_key} in the request queue.'
+    )
 
 
 def test_close_reaches_the_rq_in_one_round_trip_per_operation(
@@ -451,6 +474,9 @@ def test_a_failed_mark_keeps_the_request_tracked(
     assert scheduler._requests_in_flight
     errors = [record for record in caplog.records if record.levelno >= logging.ERROR]
     assert len(errors) == 1
+    assert errors[0].getMessage() == (
+        f'Failed to mark the request {APIFY_REQUESTS[0].unique_key} as handled in the request queue.'
+    )
 
 
 def test_a_mark_that_fails_after_being_fired_off_is_retried(

@@ -4,6 +4,7 @@ import codecs
 import json
 import pickle
 import sys
+from typing import TYPE_CHECKING
 
 import pytest
 from scrapy import FormRequest, Request, Spider
@@ -11,8 +12,11 @@ from scrapy import FormRequest, Request, Spider
 from crawlee._types import HttpHeaders
 
 from apify import Request as ApifyRequest
-from apify.scrapy._serialization import encode_to_json
+from apify.scrapy._serialization import decode_from_json, encode_to_json
 from apify.scrapy.requests import _compute_fingerprint, to_apify_request, to_scrapy_request
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 
 class DummySpider(Spider):
@@ -25,11 +29,11 @@ def spider() -> DummySpider:
     return DummySpider()
 
 
-# A JSON-encoded (pickle-free) Scrapy request for a GET request to https://apify.com, encoded exactly
+# A JSON-encoded (pickle-free) Scrapy request for a GET request to https://apify.com/, encoded exactly
 # the way `to_apify_request` stores it under `user_data['scrapy_request']` (JSON, no outer base64).
 _SCRAPY_REQUEST_JSON_ENCODED = encode_to_json(
     {
-        'url': 'https://apify.com',
+        'url': 'https://apify.com/',
         'callback': None,
         'errback': None,
         'headers': {
@@ -54,7 +58,7 @@ _SCRAPY_REQUEST_JSON_ENCODED = encode_to_json(
 def test_without_reconstruction(spider: Spider) -> None:
     """An Apify request without a stored `scrapy_request` becomes a fresh Scrapy request (no reconstruction)."""
     apify_request = ApifyRequest(
-        url='https://example.com',
+        url='https://example.com/',
         method='GET',
         unique_key='https://example.com',
         user_data={},
@@ -86,7 +90,7 @@ def test_unique_key_is_stamped_together_with_its_fingerprint(spider: Spider) -> 
 def test_without_reconstruction_with_optional_fields(spider: Spider) -> None:
     """The without-reconstruction path also carries optional headers and user data to the Scrapy request."""
     apify_request = ApifyRequest(
-        url='https://crawlee.dev',
+        url='https://crawlee.dev/',
         method='GET',
         unique_key='https://crawlee.dev',
         headers=HttpHeaders({'Authorization': 'Bearer access_token'}),
@@ -109,7 +113,7 @@ def test_without_reconstruction_with_optional_fields(spider: Spider) -> None:
 def test_with_reconstruction(spider: Spider) -> None:
     """An Apify request with a stored `scrapy_request` is reconstructed from its JSON payload."""
     apify_request = ApifyRequest(
-        url='https://apify.com',
+        url='https://apify.com/',
         method='GET',
         unique_key='https://apify.com',
         user_data={
@@ -129,7 +133,7 @@ def test_with_reconstruction(spider: Spider) -> None:
 def test_with_reconstruction_with_optional_fields(spider: Spider) -> None:
     """Reconstruction from the stored JSON payload also restores optional headers and user data."""
     apify_request = ApifyRequest(
-        url='https://apify.com',
+        url='https://apify.com/',
         method='GET',
         unique_key='https://apify.com',
         headers=HttpHeaders({'Authorization': 'Bearer access_token'}),
@@ -455,3 +459,34 @@ def test_non_string_class_is_rejected(spider: Spider) -> None:
 
     with pytest.raises(TypeError, match='expected a string'):
         to_scrapy_request(apify_request, spider)
+
+
+@pytest.mark.parametrize(
+    'derive',
+    [
+        pytest.param(lambda request, _hop: request.copy(), id='retry'),
+        pytest.param(lambda request, hop: request.replace(url=f'https://example.com/{hop:02}'), id='redirect'),
+    ],
+)
+def test_stored_request_does_not_nest_across_hops(spider: Spider, derive: Callable[[Request, int], Request]) -> None:
+    """Requests derived over several RQ round-trips keep a constant-size stored payload and their user data."""
+    scrapy_request = Request(url='https://example.com/00', meta={'userData': {'custom_key': 'custom_value'}})
+    payload_sizes = []
+
+    for hop in range(1, 8):
+        apify_request = to_apify_request(scrapy_request, spider)
+        assert apify_request is not None
+
+        stored_request_json = apify_request.user_data['scrapy_request']
+        assert isinstance(stored_request_json, str)
+        payload_sizes.append(len(stored_request_json))
+        assert 'userData' not in decode_from_json(stored_request_json)['meta']
+
+        scrapy_request = to_scrapy_request(apify_request, spider)
+        assert scrapy_request.meta['userData'] is apify_request.user_data
+        assert scrapy_request.meta['userData']['custom_key'] == 'custom_value'
+
+        scrapy_request = derive(scrapy_request, hop)
+
+    # The first hop has no RQ unique key stamped in `meta` yet; every later hop stores the same amount.
+    assert len(set(payload_sizes[1:])) == 1

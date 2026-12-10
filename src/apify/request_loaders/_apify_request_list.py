@@ -17,7 +17,8 @@ from apify import Request
 from apify._utils import docs_group
 
 URL_NO_COMMAS_REGEX = re.compile(
-    r'https?:\/\/(www\.)?([^\W_]|[^\W_][-\w0-9@:%._+~#=]{0,254}[^\W_])\.[a-z]{2,63}(:\d{1,5})?(\/[-\w@:%+.~#?&/=()]*)?'
+    r'https?:\/\/(www\.)?([^\W_]|[^\W_][-\w0-9@:%._+~#=]{0,254}[^\W_])\.[a-z]{2,63}(:\d{1,5})?(\/[-\w@:%+.~#?&/=()]*)?',
+    re.IGNORECASE,
 )
 
 
@@ -84,7 +85,9 @@ class ApifyRequestList(RequestList):
         `method`, `payload`, `headers`, and `userData` are applied to every request produced from that entry.
 
         Args:
-            name: An optional name for the request list, used for state persistence.
+            name: An optional name for the request list. With a name, the list persists its state in the default
+                key-value store under keys derived from the name, so a restarted or migrated Actor continues where it
+                left off. For the exact keys, see the `name` argument of the Crawlee `RequestList`.
             request_list_sources_input: A list of request source dicts in the standard Apify format. Each dict must
                 contain either a `url` key or a `requestsFromUrl` key. If `None` or empty, an empty request list
                 is returned.

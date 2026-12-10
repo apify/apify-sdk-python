@@ -8,10 +8,11 @@ async def main() -> None:
         proxy_cfg = await Actor.create_proxy_configuration()
 
         if not proxy_cfg:
-            raise RuntimeError('No proxy configuration available.')
+            Actor.log.warning('Apify Proxy is not available, exiting...')
+            return
 
         proxy_url = await proxy_cfg.new_url()
-        Actor.log.info(f'Using proxy URL: {proxy_url}')
+        # The URL includes the proxy password. Pass it to your HTTP client, don't log it.
 
 
 if __name__ == '__main__':

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+from unittest.mock import AsyncMock
 from urllib.parse import ParseResult, urlparse
 
 import pytest
@@ -8,7 +10,7 @@ from scrapy.core.downloader.handlers.http11 import TunnelError
 from scrapy.crawler import Crawler
 from scrapy.exceptions import NotConfigured
 
-from apify import ProxyConfiguration
+from apify import Actor, ProxyConfiguration
 from apify.scrapy.middlewares import ApifyHttpProxyMiddleware
 
 
@@ -46,22 +48,17 @@ def proxy_configuration() -> ProxyConfiguration:
 @pytest.mark.parametrize(
     ('settings', 'expected_exception'),
     [
-        ({'APIFY_PROXY_SETTINGS': {'useApifyProxy': True}}, None),
-        ({'APIFY_PROXY_SETTINGS': {'useApifyProxy': True, 'apifyProxyGroups': []}}, None),
-        ({}, NotConfigured),
-        ({'a': 1}, NotConfigured),
-        ({'APIFY_PROXY_SETTINGS': {}}, NotConfigured),
-        ({'APIFY_PROXY_SETTINGS': {'useApifyProxy': None}}, NotConfigured),
-        ({'APIFY_PROXY_SETTINGS': {'useApifyProxy': False}}, NotConfigured),
-    ],
-    ids=[
-        'valid_proxy_settings_enabled',
-        'valid_proxy_settings_with_groups',
-        'no_settings',
-        'irrelevant_setting',
-        'empty_proxy_settings',
-        'use_apify_proxy_none',
-        'use_apify_proxy_false',
+        pytest.param({'APIFY_PROXY_SETTINGS': {'useApifyProxy': True}}, None, id='valid-proxy-settings-enabled'),
+        pytest.param(
+            {'APIFY_PROXY_SETTINGS': {'useApifyProxy': True, 'apifyProxyGroups': []}},
+            None,
+            id='valid-proxy-settings-with-groups',
+        ),
+        pytest.param({}, NotConfigured, id='no-settings'),
+        pytest.param({'a': 1}, NotConfigured, id='irrelevant-setting'),
+        pytest.param({'APIFY_PROXY_SETTINGS': {}}, NotConfigured, id='empty-proxy-settings'),
+        pytest.param({'APIFY_PROXY_SETTINGS': {'useApifyProxy': None}}, NotConfigured, id='use-apify-proxy-none'),
+        pytest.param({'APIFY_PROXY_SETTINGS': {'useApifyProxy': False}}, NotConfigured, id='use-apify-proxy-false'),
     ],
 )
 def test_initialization_from_crawler(
@@ -83,8 +80,10 @@ def test_initialization_from_crawler(
 
 @pytest.mark.parametrize(
     'expected_proxy_url',
-    ['http://username:password@proxy.example.com:8080', 'http://hsdfgds:52354325@proxy.apify.com:5748'],
-    ids=['example_proxy', 'apify_proxy'],
+    [
+        pytest.param('http://username:password@proxy.example.com:8080', id='example-proxy'),
+        pytest.param('http://hsdfgds:52354325@proxy.apify.com:5748', id='apify-proxy'),
+    ],
 )
 async def test_retrieves_new_proxy_url(
     monkeypatch: pytest.MonkeyPatch,
@@ -104,11 +103,17 @@ async def test_retrieves_new_proxy_url(
 @pytest.mark.parametrize(
     ('proxy_url', 'expected_exception', 'expected_request_header'),
     [
-        ('http://username:password@proxy.example.com:8080', None, b'Basic dXNlcm5hbWU6cGFzc3dvcmQ='),
-        ('http://user123:pass456@proxy.apify.com:5748', None, b'Basic dXNlcjEyMzpwYXNzNDU2'),
-        ('http://@proxy.example.com:2943', ValueError, b''),
+        pytest.param(
+            'http://username:password@proxy.example.com:8080',
+            None,
+            b'Basic dXNlcm5hbWU6cGFzc3dvcmQ=',
+            id='valid-example-proxy',
+        ),
+        pytest.param(
+            'http://user123:pass456@proxy.apify.com:5748', None, b'Basic dXNlcjEyMzpwYXNzNDU2', id='valid-apify-proxy'
+        ),
+        pytest.param('http://@proxy.example.com:2943', ValueError, b'', id='invalid-proxy-missing-credentials'),
     ],
-    ids=['valid_example_proxy', 'valid_apify_proxy', 'invalid_proxy_missing_credentials'],
 )
 async def test_process_request_with_proxy(
     *,
@@ -133,10 +138,43 @@ async def test_process_request_with_proxy(
             await middleware.process_request(dummy_request)
 
 
+async def test_process_request_without_proxy_configuration(
+    monkeypatch: pytest.MonkeyPatch,
+    middleware: ApifyHttpProxyMiddleware,
+    dummy_request: Request,
+) -> None:
+    """Without a proxy configuration, requests go without a proxy and the creation is not retried."""
+    create_proxy_configuration = AsyncMock(return_value=None)
+    monkeypatch.setattr(Actor, 'create_proxy_configuration', create_proxy_configuration)
+
+    await middleware.process_request(dummy_request)
+    await middleware.process_request(Request('https://example.com/other'))
+
+    assert 'proxy' not in dummy_request.meta
+    assert b'Proxy-Authorization' not in dummy_request.headers
+    create_proxy_configuration.assert_awaited_once()
+
+
+async def test_concurrent_requests_create_proxy_configuration_once(
+    monkeypatch: pytest.MonkeyPatch,
+    middleware: ApifyHttpProxyMiddleware,
+) -> None:
+    """Concurrent first requests share one proxy configuration creation."""
+
+    async def slow_create_proxy_configuration(**_: object) -> None:
+        await asyncio.sleep(0.01)
+
+    create_proxy_configuration = AsyncMock(side_effect=slow_create_proxy_configuration)
+    monkeypatch.setattr(Actor, 'create_proxy_configuration', create_proxy_configuration)
+
+    await asyncio.gather(*(middleware.process_request(Request(f'https://example.com/{i}')) for i in range(3)))
+
+    create_proxy_configuration.assert_awaited_once()
+
+
 @pytest.mark.parametrize(
     'exception',
-    [TunnelError(), ValueError()],
-    ids=['tunnel_error', 'value_error'],
+    [pytest.param(TunnelError(), id='tunnel-error'), pytest.param(ValueError(), id='value-error')],
 )
 def test_handles_exceptions(
     middleware: ApifyHttpProxyMiddleware,

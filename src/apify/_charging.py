@@ -7,9 +7,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from logging import getLogger
-from typing import TYPE_CHECKING, Literal, Protocol, TypedDict
+from typing import TYPE_CHECKING, Literal, Protocol, TypedDict, overload
 
 from cachetools import TTLCache
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic.alias_generators import to_camel
 
 from apify_client._models import (
     FlatPricePerMonthActorPricingInfo,
@@ -17,12 +19,13 @@ from apify_client._models import (
     PayPerEventActorPricingInfo,
     PricePerDatasetItemActorPricingInfo,
 )
+from crawlee._utils.recoverable_state import RecoverableState
 
 from apify._utils import ReentrantLock, docs_group, ensure_context
-from apify.storages import Dataset
+from apify.storages import Dataset, KeyValueStore
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Callable
+    from collections.abc import AsyncGenerator
     from types import TracebackType
 
     from apify_client import ApifyClientAsync
@@ -39,6 +42,9 @@ Allows PPE-aware dataset clients to access the charging manager without needing 
 
 DEFAULT_DATASET_ITEM_EVENT = 'apify-default-dataset-item'
 """Name of the synthetic event charged for each item pushed to the default dataset."""
+
+CHARGING_STATE_KEY = '__ACTOR_CHARGING_STATE'
+"""Key of the default key-value store record that carries the charged event counts across a container restart."""
 
 PricingModel = Literal['PAY_PER_EVENT', 'PRICE_PER_DATASET_ITEM', 'FLAT_PRICE_PER_MONTH', 'FREE']
 """Pricing model for an Actor."""
@@ -88,14 +94,28 @@ class ChargingManager(Protocol):
     charge_lock: ReentrantLock
     """Lock to synchronize charge operations. Prevents race conditions between `charge` and `push_data` calls."""
 
-    async def charge(self, event_name: str, *, count: int = 1, idempotency_key: str | None = None) -> ChargeResult:
+    @overload
+    async def charge(self, event_name: str, *, count: int = 1, idempotency_key: str | None = None) -> ChargeResult: ...
+    @overload
+    async def charge(
+        self, event_name: str, *, count: int = 1, idempotency_key: str | None = None, request_id: str
+    ) -> ChargeResult: ...
+
+    async def charge(
+        self,
+        event_name: str,
+        *,
+        count: int = 1,
+        idempotency_key: str | None = None,
+        request_id: str | None = None,
+    ) -> ChargeResult:
         """Charge for a specified number of events - sub-operations of the Actor.
 
         This is relevant only for the pay-per-event pricing model.
 
-        When `count` exceeds the remaining budget, the events that fit are charged plus one more, so that the platform
-        detects the exhausted budget and terminates the run. A run already strictly over budget charges nothing, and a
-        run whose child runs hold a part of the budget charges only the events that fit.
+        When `count` exceeds the remaining budget, `charged_count` reports only the events that fit. On the platform,
+        the API receives the full `count` of a priced event and bills events only up to the run's maximum total charge,
+        then terminates the run.
 
         Args:
             event_name: Name of the event to be charged for.
@@ -103,11 +123,20 @@ class ChargingManager(Protocol):
             idempotency_key: A unique key preventing a retried operation from being charged for twice. A repeat
                 under the same key within three minutes is not sent to the API and reports the `charged_count` of
                 the original call, or zero if it names a different event. Like the platform, the key is forgotten
-                afterwards.
+                afterwards. In a multi-tenant Server Actor run, every call is sent and the platform deduplicates it.
+                The key is scoped to the whole run there, so a key reused by another caller charges only the first
+                one - derive it from `request_id`.
+            request_id: ID of the Server Actor request being charged, taken from the `X-Actor-Request-ID` header of
+                the incoming request. Required in multi-tenant Server Actor runs, where it maps the charge to the
+                caller's account instead of the account that started the run. Ignored elsewhere.
         """
 
     def calculate_total_charged_amount(self) -> Decimal:
-        """Calculate the total amount of money charged for pay-per-event events so far."""
+        """Calculate the total price of the pay-per-event events counted so far.
+
+        The total includes the full `count` of every charge, so past the budget it can exceed the maximum total charge,
+        which caps what the platform bills.
+        """
 
     def calculate_max_event_charge_count_within_limit(self, event_name: str) -> int | None:
         """Calculate how many instances of an event can be charged before we reach the configured limit.
@@ -124,6 +153,8 @@ class ChargingManager(Protocol):
 
     def get_charged_event_count(self, event_name: str) -> int:
         """Get the number of events with the given name that were charged so far.
+
+        The number includes the full `count` of every charge, including events beyond the budget that are not billed.
 
         Args:
             event_name: Name of the inspected event.
@@ -145,8 +176,7 @@ class ChargingManager(Protocol):
         so that the combined cost per item does not exceed the remaining budget.
 
         When the budget cannot cover a single item, one item is still allowed through, so that the resulting overcharge
-        makes the platform terminate the run. A run that is already strictly over budget, or whose child runs hold a
-        part of the budget, gets no items through.
+        makes the platform terminate the run. A run that is already strictly over budget gets no items through.
 
         Args:
             items_count: The number of items to be pushed.
@@ -174,7 +204,7 @@ class ChargeResult:
     """If true, no more events of this type can be charged within the limit."""
 
     charged_count: int
-    """Total amount of charged events - may be lower than the requested amount."""
+    """Number of the charged events that fit within the remaining budget - may be lower than the requested amount."""
 
     chargeable_within_limit: dict[str, int | None]
     """How many events of each known type can still be charged within the limit."""
@@ -212,11 +242,15 @@ class ChargingManagerImplementation(ChargingManager):
         self._actor_run_id = configuration.actor_run_id
         self._purge_charging_log_dataset = configuration.purge_on_start
         self._pricing_model: PricingModel | None = None
+        self.is_multi_tenant = False
+        """Multi-tenant Server Actor runs carry no pricing snapshot; pricing comes from the Actor and the platform
+        prices and limits each caller separately."""
 
         self._client = client
         self._charging_log_dataset: Dataset | None = None
+        self._charging_state: RecoverableState[ChargingState] | None = None
+        """The charged event counts, persisted to the default key-value store in a pay-per-event run on the platform."""
 
-        self._charging_state: dict[str, ChargingStateItem] = {}
         self._pricing_info: dict[str, PricingInfoItem] = {}
         self._tier_priced_events: set[str] = set()
         self._idempotent_charges: TTLCache[str, IdempotentChargeItem] = TTLCache(maxsize=float('inf'), ttl=180)
@@ -227,10 +261,6 @@ class ChargingManagerImplementation(ChargingManager):
         self.active = False
 
         self.charge_lock = ReentrantLock()
-
-        self.child_run_reservations: Callable[[], Decimal] = Decimal
-        """Returns the part of `max_total_charge_usd` reserved for child runs of this Actor run."""
-        self._is_max_total_charge_usd_set_by_user: bool | None = None
 
     async def __aenter__(self) -> None:
         """Initialize the charging manager - this is called by the `Actor` class and shouldn't be invoked manually."""
@@ -271,13 +301,26 @@ class ChargingManagerImplementation(ChargingManager):
 
             self._max_total_charge_usd = max_total_charge_usd
 
-        # Load charged event counts
+        # The platform fills the env var with the counts recorded when the run started, so after a reboot, migration
+        # or restart they miss what an earlier container charged. On the platform the counts are therefore also kept
+        # in the default key-value store, and the persisted ones take over where they are higher.
+        self._charging_state = RecoverableState(
+            default_state=ChargingState(),
+            persist_state_key=CHARGING_STATE_KEY,
+            persistence_enabled=(
+                self._is_at_home and self._pricing_model == 'PAY_PER_EVENT' and not self.is_multi_tenant
+            ),
+            persist_state_kvs_factory=KeyValueStore.open,
+            logger=logger,
+        )
+        try:
+            await self._charging_state.initialize()
+        except ValidationError as exc:
+            raise ValueError(
+                f'The charging state under the "{CHARGING_STATE_KEY}" key in the default key-value store is malformed.'
+            ) from exc
         for event_name, count in charged_event_counts.items():
-            price = self._pricing_info.get(event_name, PricingInfoItem(Decimal(), title='')).price
-            self._charging_state[event_name] = ChargingStateItem(
-                charge_count=count,
-                total_charged_amount=count * price,
-            )
+            self._charged_event_counts[event_name] = max(self._charged_event_counts.get(event_name, 0), count)
 
         # Set up charging log dataset for local development
         if not self._is_at_home and self._pricing_model == 'PAY_PER_EVENT':
@@ -291,8 +334,9 @@ class ChargingManagerImplementation(ChargingManager):
             self._charging_log_dataset = await Dataset.open(name=self.LOCAL_CHARGING_LOG_DATASET_NAME)
 
         # if the Actor runs with the pay-per-event pricing model, set the context variable so that PPE-aware dataset
-        # clients can access the charging manager and charge for synthetic events.
-        if self._pricing_model == 'PAY_PER_EVENT':
+        # clients can access the charging manager and charge for synthetic events. Multi-tenant runs charge per request
+        # only, so dataset writes charge nothing there.
+        if self._pricing_model == 'PAY_PER_EVENT' and not self.is_multi_tenant:
             charging_manager_ctx.set(self)
 
     async def __aexit__(
@@ -304,11 +348,22 @@ class ChargingManagerImplementation(ChargingManager):
         if not self.active:
             raise RuntimeError('Exiting an uninitialized ChargingManager')
 
-        charging_manager_ctx.set(None)
-        self.active = False
+        try:
+            if self._charging_state is not None:
+                await self._charging_state.teardown()
+        finally:
+            charging_manager_ctx.set(None)
+            self.active = False
 
     @_ensure_context
-    async def charge(self, event_name: str, *, count: int = 1, idempotency_key: str | None = None) -> ChargeResult:
+    async def charge(
+        self,
+        event_name: str,
+        *,
+        count: int = 1,
+        idempotency_key: str | None = None,
+        request_id: str | None = None,
+    ) -> ChargeResult:
         if idempotency_key is not None and not idempotency_key.strip():
             raise ValueError('idempotency_key must not be blank')
 
@@ -326,6 +381,11 @@ class ChargingManagerImplementation(ChargingManager):
                 chargeable_within_limit=self.compute_chargeable(),
             )
 
+        if self.is_multi_tenant:
+            return await self._charge_server_request(
+                event_name, count=count, idempotency_key=idempotency_key, request_id=request_id
+            )
+
         if count <= 0:
             return ChargeResult(
                 event_charge_limit_reached=self.is_event_charge_limit_reached(event_name),
@@ -338,12 +398,15 @@ class ChargingManagerImplementation(ChargingManager):
             # and make the run hit `max_total_charge_usd` early. The key alone decides, as on the platform.
             if idempotency_key is not None and (previous := self._idempotent_charges.get(idempotency_key)) is not None:
                 if previous.event_name == event_name:
-                    logger.debug(f"Skipped a repeated charge of event '{event_name}' under key '{idempotency_key}'.")
+                    logger.debug("Skipped a repeated charge of event '%s' under key '%s'.", event_name, idempotency_key)
                     repeated_count = previous.charged_count
                 else:
                     logger.warning(
-                        f"Idempotency key '{idempotency_key}' was already used to charge for event "
-                        f"'{previous.event_name}', so the charge of event '{event_name}' is skipped."
+                        "Idempotency key '%s' was already used to charge for event '%s', so the charge of event "
+                        "'%s' is skipped.",
+                        idempotency_key,
+                        previous.event_name,
+                        event_name,
                     )
                     repeated_count = 0
 
@@ -353,14 +416,10 @@ class ChargingManagerImplementation(ChargingManager):
                     chargeable_within_limit=self.compute_chargeable(),
                 )
 
+            # A priced event reaches the charge endpoint with its full count even past the budget. The platform bills
+            # only up to `max_total_charge_usd` and aborts the run once its own counts reach it, so its counts decide
+            # what is billed. The remaining budget limits only the `charged_count` returned to the Actor.
             charged_count = self._compute_charged_count(event_name, count)
-
-            if charged_count == 0:
-                return ChargeResult(
-                    event_charge_limit_reached=True,
-                    charged_count=0,
-                    chargeable_within_limit=self.compute_chargeable(),
-                )
 
             pricing_info = self._pricing_info.get(
                 event_name,
@@ -383,22 +442,21 @@ class ChargingManagerImplementation(ChargingManager):
                 elif event_name in self._pricing_info:
                     await self._client.run(self._actor_run_id).charge(
                         event_name,
-                        count=charged_count,
+                        count=count,
                         idempotency_key=idempotency_key,
+                        request_id=request_id,
                     )
-                    logger.debug(f"Charged {charged_count} occurrence(s) of event '{event_name}'.")
+                    logger.debug("Charged %d occurrence(s) of event '%s'.", count, event_name)
                 elif event_name in self._tier_priced_events:
                     logger.warning(
-                        f"Event '{event_name}' is tier-priced and is not chargeable via the pay-per-event API."
+                        "Event '%s' is tier-priced and is not chargeable via the pay-per-event API.", event_name
                     )
                 else:
-                    logger.warning(f"Attempting to charge for an unknown event '{event_name}'")
+                    logger.warning("Attempting to charge for an unknown event '%s'", event_name)
 
-            # Count the charge only after the API call succeeds, so a failed call retried under the same key is
-            # counted once.
-            self._charging_state.setdefault(event_name, ChargingStateItem(0, Decimal()))
-            self._charging_state[event_name].charge_count += charged_count
-            self._charging_state[event_name].total_charged_amount += charged_count * pricing_info.price
+            # The local counts mirror the platform's, so they take the full count. Counting only after the API call
+            # succeeds keeps a failed call retried under the same key from being counted twice.
+            self._charged_event_counts[event_name] = self._charged_event_counts.get(event_name, 0) + count
 
             # Remember the key for every charge that was counted, including events the API never receives, such as
             # synthetic and tier-priced ones - those are counted locally and a repeat would count them twice.
@@ -414,9 +472,10 @@ class ChargingManagerImplementation(ChargingManager):
                     {
                         'event_name': event_name,
                         'event_title': pricing_info.title,
-                        'event_price_usd': float(round(pricing_info.price, 3)),
+                        'event_price_usd': float(pricing_info.price),
                         'charged_count': charged_count,
                         'idempotency_key': idempotency_key,
+                        'request_id': request_id,
                         'timestamp': datetime.now(UTC).isoformat(),
                     }
                 )
@@ -425,8 +484,11 @@ class ChargingManagerImplementation(ChargingManager):
             if charged_count < count:
                 subject = 'instance' if count == 1 else 'instances'
                 logger.info(
-                    f"Charging {count} {subject} of '{event_name}' event would exceed max_total_charge_usd "
-                    f'- only {charged_count} events were charged'
+                    "Charging %d %s of '%s' event would exceed max_total_charge_usd - only %d events were charged",
+                    count,
+                    subject,
+                    event_name,
+                    charged_count,
                 )
 
             return ChargeResult(
@@ -438,7 +500,7 @@ class ChargingManagerImplementation(ChargingManager):
     @_ensure_context
     def calculate_total_charged_amount(self) -> Decimal:
         return sum(
-            (item.total_charged_amount for item in self._charging_state.values()),
+            (count * self._get_event_price(event_name) for event_name, count in self._charged_event_counts.items()),
             start=Decimal(),
         )
 
@@ -449,32 +511,8 @@ class ChargingManagerImplementation(ChargingManager):
         if not price:
             return None
 
-        result = self.calculate_remaining_budget() / price
+        result = (self._max_total_charge_usd - self.calculate_total_charged_amount()) / price
         return max(0, math.floor(result)) if result.is_finite() else None
-
-    @_ensure_context
-    def calculate_remaining_budget(self) -> Decimal:
-        """Return the part of `max_total_charge_usd` not charged by this Actor run nor reserved for its child runs."""
-        return self._max_total_charge_usd - self.calculate_total_charged_amount() - self.child_run_reservations()
-
-    @_ensure_context
-    async def is_max_total_charge_usd_set_by_user(self) -> bool:
-        """Return whether `max_total_charge_usd` was set for this Actor run, not defaulted by the platform.
-
-        The platform gives pay-per-event runs a limit even when nobody set one, and marks the run options when the
-        limit was set. A run that does not say so is treated as having a default limit.
-        """
-        if not self._max_total_charge_usd.is_finite():
-            return False
-        if not self._is_at_home:
-            return True
-        if self._is_max_total_charge_usd_set_by_user is None:
-            if self._actor_run_id is None:
-                raise RuntimeError('Actor run ID not configured')
-            run = await self._client.run(self._actor_run_id).get()
-            extra = (run.options.model_extra or {}) if run is not None else {}
-            self._is_max_total_charge_usd_set_by_user = extra.get('isMaxTotalChargeUsdSetByUser') is True
-        return self._is_max_total_charge_usd_set_by_user
 
     @_ensure_context
     def get_pricing_info(self) -> ActorPricingInfo:
@@ -491,8 +529,7 @@ class ChargingManagerImplementation(ChargingManager):
 
     @_ensure_context
     def get_charged_event_count(self, event_name: str) -> int:
-        item = self._charging_state.get(event_name)
-        return item.charge_count if item is not None else 0
+        return self._charged_event_counts.get(event_name, 0)
 
     @_ensure_context
     def get_max_total_charge_usd(self) -> Decimal:
@@ -516,7 +553,7 @@ class ChargingManagerImplementation(ChargingManager):
         if not combined_price:
             return items_count
 
-        result = self.calculate_remaining_budget() / combined_price
+        result = (self._max_total_charge_usd - self.calculate_total_charged_amount()) / combined_price
         max_count = max(0, math.floor(result)) if result.is_finite() else items_count
 
         if max_count >= items_count:
@@ -525,7 +562,7 @@ class ChargingManagerImplementation(ChargingManager):
         if max_count > 0:
             return max_count
 
-        return 1 if self._may_overcharge() else 0
+        return 1 if self.calculate_total_charged_amount() <= self._max_total_charge_usd else 0
 
     @_ensure_context
     def is_event_charge_limit_reached(self, event_name: str) -> bool:
@@ -563,6 +600,10 @@ class ChargingManagerImplementation(ChargingManager):
             if run is None:
                 raise RuntimeError('Actor run not found')
 
+            if run.standby is not None and run.standby.deployment.startswith('MULTI_TENANT'):
+                self.is_multi_tenant = True
+                return await self._fetch_multi_tenant_pricing_info()
+
             max_charge = run.options.max_total_charge_usd
             return _FetchedPricingInfoDict(
                 pricing_info=run.pricing_info,
@@ -581,27 +622,84 @@ class ChargingManagerImplementation(ChargingManager):
             ),
         )
 
-    def _compute_charged_count(self, event_name: str, count: int) -> int:
-        """Compute how many of `count` events to charge, given the remaining budget."""
-        max_chargeable = self.calculate_max_event_charge_count_within_limit(event_name)
-        if max_chargeable is None or count <= max_chargeable:
-            return count
+    async def _fetch_multi_tenant_pricing_info(self) -> _FetchedPricingInfoDict:
+        actor_id = self._configuration.actor_id
+        if actor_id is None:
+            raise RuntimeError('Actor ID not found even though the Actor is running on Apify')
 
-        # Overcharge by one event, so that the platform detects the exhausted budget and terminates the run.
-        if self._may_overcharge():
-            return max_chargeable + 1
+        actor = await self._client.actor(actor_id).get()
+        if actor is None:
+            raise RuntimeError('Actor not found')
 
-        return max_chargeable
+        # The history includes scheduled future changes, so the effective entry is the latest one that has started.
+        # Resolved once on purpose - the platform prices each charge from its own current pricing anyway.
+        now = datetime.now(UTC)
+        started = [info for info in actor.pricing_infos or [] if info.started_at <= now]
+        pricing_info = max(started, key=lambda info: info.started_at, default=None)
 
-    def _may_overcharge(self) -> bool:
-        """Whether a charge may go one event over the remaining budget.
+        # The run's `charged_event_counts` mix all callers, so they are not loaded.
+        return _FetchedPricingInfoDict(
+            pricing_info=pricing_info,
+            charged_event_counts={},
+            max_total_charge_usd=Decimal('inf'),
+        )
 
-        A run already strictly over budget may not. Neither may a run whose child runs hold a part of the budget, since
-        the extra event would come out of their share and stay under the limit the platform enforces.
+    async def _charge_server_request(
+        self,
+        event_name: str,
+        *,
+        count: int,
+        idempotency_key: str | None,
+        request_id: str | None,
+    ) -> ChargeResult:
+        """Charge the caller of a multi-tenant Server Actor request.
+
+        The platform prices, limits and deduplicates each caller's charges itself, so nothing is counted or enforced
+        locally, and every call is sent - the platform discards a repeat under an idempotency key used earlier in the
+        run, even by another caller.
         """
-        if self.child_run_reservations():
-            return False
-        return self.calculate_total_charged_amount() <= self._max_total_charge_usd
+        if event_name.startswith('apify-'):
+            raise ValueError(f"Cannot charge for synthetic event '{event_name}' in a multi-tenant Server Actor run")
+
+        if not request_id:
+            raise ValueError(
+                f"Charging for '{event_name}' in a multi-tenant Server Actor run requires `request_id` - pass the "
+                "value of the incoming request's X-Actor-Request-ID header to Actor.charge()."
+            )
+
+        # Tier-priced events are sent too - the platform prices each charge by the caller's tier.
+        charged_count = 0
+        if count <= 0:
+            pass
+        elif event_name not in self._pricing_info and event_name not in self._tier_priced_events:
+            logger.warning("Attempting to charge for an unknown event '%s'", event_name)
+        else:
+            if self._actor_run_id is None:
+                raise RuntimeError('Actor run ID not configured')
+            await self._client.run(self._actor_run_id).charge(
+                event_name, count=count, idempotency_key=idempotency_key, request_id=request_id
+            )
+            logger.debug("Charged %d occurrence(s) of event '%s' for request '%s'.", count, event_name, request_id)
+            charged_count = count
+
+        return ChargeResult(
+            event_charge_limit_reached=False,
+            charged_count=charged_count,
+            chargeable_within_limit=self.compute_chargeable(),
+        )
+
+    def _compute_charged_count(self, event_name: str, count: int) -> int:
+        """Compute how many of the `count` events are reported as charged within the remaining budget."""
+        max_chargeable = self.calculate_max_event_charge_count_within_limit(event_name)
+        if max_chargeable is None:
+            return count
+        return min(count, max_chargeable)
+
+    @property
+    def _charged_event_counts(self) -> dict[str, int]:
+        if self._charging_state is None:
+            raise RuntimeError('ChargingManager is not initialized')
+        return self._charging_state.current_value.charged_event_counts
 
     def _get_event_price(self, event_name: str) -> Decimal:
         pricing_info = self._pricing_info.get(event_name)
@@ -610,10 +708,13 @@ class ChargingManagerImplementation(ChargingManager):
         return Decimal(0) if self._is_at_home else Decimal(1)
 
 
-@dataclass
-class ChargingStateItem:
-    charge_count: int
-    total_charged_amount: Decimal
+class ChargingState(BaseModel):
+    """The charged event counts of a run, as persisted in its default key-value store."""
+
+    model_config = ConfigDict(populate_by_name=True, alias_generator=to_camel)
+
+    charged_event_counts: dict[str, int] = Field(default_factory=dict)
+    """Number of charged events by event name, synthetic events included."""
 
 
 @dataclass

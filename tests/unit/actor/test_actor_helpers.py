@@ -5,13 +5,15 @@ import logging
 import warnings
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
 
 from apify_client import ApifyClientAsync
 from apify_client._models import Run
+from apify_client._resource_clients import KeyValueStoreClientAsync
 from crawlee.events._types import Event
 
 from apify import Actor, Webhook
@@ -67,6 +69,26 @@ def fake_actor_run() -> Run:
     )
 
 
+@pytest.fixture(autouse=True)
+def run_waiting(apify_client_async_patcher: ApifyClientAsyncPatcher, fake_actor_run: Run) -> SimpleNamespace:
+    """Make waiting for a run and redirecting its log work without the API, as `Actor.call_task` does both.
+
+    Returns the run that the wait ends with, and the mocks that stand in for `RunClientAsync.get_streamed_log` and
+    `get_status_message_watcher`.
+    """
+    mocks = SimpleNamespace(
+        finished_run=fake_actor_run.model_copy(update={'status': 'SUCCEEDED'}),
+        get_streamed_log=Mock(return_value=MagicMock()),
+        get_status_message_watcher=Mock(return_value=MagicMock()),
+    )
+    apify_client_async_patcher.patch('run', 'wait_for_finish', return_value=mocks.finished_run)
+    apify_client_async_patcher.patch('run', 'get_streamed_log', replacement_method=mocks.get_streamed_log)
+    apify_client_async_patcher.patch(
+        'run', 'get_status_message_watcher', replacement_method=mocks.get_status_message_watcher
+    )
+    return mocks
+
+
 async def test_new_client_config_creation(monkeypatch: pytest.MonkeyPatch) -> None:
     token = 'my-token'
     monkeypatch.setenv(ApifyEnvVars.TOKEN, token)
@@ -85,27 +107,120 @@ async def test_new_client_config_creation(monkeypatch: pytest.MonkeyPatch) -> No
     await my_actor.exit()
 
 
-async def test_call_actor(apify_client_async_patcher: ApifyClientAsyncPatcher, fake_actor_run: Run) -> None:
-    apify_client_async_patcher.patch('actor', 'call', return_value=fake_actor_run)
+async def test_new_client_uses_configured_api_public_base_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`new_client` builds public URLs on the configured `api_public_base_url` host."""
+    monkeypatch.setenv(ApifyEnvVars.API_BASE_URL, 'http://internal-api.example.com')
+    monkeypatch.setenv(ApifyEnvVars.API_PUBLIC_BASE_URL, 'https://public-api.example.com')
+    monkeypatch.setattr(KeyValueStoreClientAsync, 'get', AsyncMock(return_value=None))
+    my_actor = _ActorType()
+    await my_actor.init()
+
+    client = my_actor.new_client()
+    public_url = await client.key_value_store('store-id').get_record_public_url('key')
+    assert public_url == 'https://public-api.example.com/v2/key-value-stores/store-id/records/key'
+
+    client_with_override = my_actor.new_client(api_public_url='https://override.example.com')
+    public_url = await client_with_override.key_value_store('store-id').get_record_public_url('key')
+    assert public_url == 'https://override.example.com/v2/key-value-stores/store-id/records/key'
+
+    await my_actor.exit()
+
+
+async def test_call_actor(
+    apify_client_async_patcher: ApifyClientAsyncPatcher, fake_actor_run: Run, run_waiting: SimpleNamespace
+) -> None:
+    apify_client_async_patcher.patch('actor', 'start', return_value=fake_actor_run)
     actor_id = 'some-actor-id'
 
     async with Actor:
-        await Actor.call(actor_id)
+        run = await Actor.call(actor_id)
 
-    assert len(apify_client_async_patcher.calls['actor']['call']) == 1
-    # The first argument is ActorClientAsync, which was called, let's check its id.
-    assert apify_client_async_patcher.calls['actor']['call'][0][0][0].resource_id == actor_id
+    assert run is run_waiting.finished_run
+    [(start_args, start_kwargs)] = apify_client_async_patcher.calls['actor']['start']
+    assert start_args[0].resource_id == actor_id
+    assert start_kwargs['timeout'] == 'no_timeout'
+    assert len(apify_client_async_patcher.calls['run']['wait_for_finish']) == 1
 
 
-async def test_call_actor_task(apify_client_async_patcher: ApifyClientAsyncPatcher, fake_actor_run: Run) -> None:
-    apify_client_async_patcher.patch('task', 'call', return_value=fake_actor_run)
+async def test_call_actor_task(
+    apify_client_async_patcher: ApifyClientAsyncPatcher, fake_actor_run: Run, run_waiting: SimpleNamespace
+) -> None:
+    apify_client_async_patcher.patch('task', 'start', return_value=fake_actor_run)
     task_id = 'some-task-id'
 
     async with Actor:
-        await Actor.call_task(task_id)
+        run = await Actor.call_task(task_id)
 
-    assert len(apify_client_async_patcher.calls['task']['call']) == 1
-    assert apify_client_async_patcher.calls['task']['call'][0][0][0].resource_id == task_id
+    assert run is run_waiting.finished_run
+    [(start_args, start_kwargs)] = apify_client_async_patcher.calls['task']['start']
+    assert start_args[0].resource_id == task_id
+    assert start_kwargs['timeout'] == 'no_timeout'
+    assert len(apify_client_async_patcher.calls['run']['wait_for_finish']) == 1
+
+
+async def test_call_actor_task_streams_run_log_by_default(
+    apify_client_async_patcher: ApifyClientAsyncPatcher, fake_actor_run: Run, run_waiting: SimpleNamespace
+) -> None:
+    """`Actor.call_task` redirects the log and the status messages of the run to the default logger."""
+    apify_client_async_patcher.patch('task', 'start', return_value=fake_actor_run)
+
+    async with Actor:
+        await Actor.call_task('some-task-id')
+
+    assert run_waiting.get_streamed_log.call_args.kwargs == {'to_logger': None, 'since': None}
+    assert run_waiting.get_status_message_watcher.call_args.kwargs == {'to_logger': None}
+    run_waiting.get_streamed_log.return_value.__aenter__.assert_awaited_once()
+    run_waiting.get_status_message_watcher.return_value.__aenter__.assert_awaited_once()
+    [(args, _)] = apify_client_async_patcher.calls['run']['wait_for_finish']
+    assert args[0].resource_id == fake_actor_run.id
+
+
+async def test_call_actor_task_streams_run_log_to_custom_logger(
+    apify_client_async_patcher: ApifyClientAsyncPatcher, fake_actor_run: Run, run_waiting: SimpleNamespace
+) -> None:
+    """`Actor.call_task` redirects the log of the run to the logger it is given."""
+    custom_logger = logging.getLogger('custom')
+    apify_client_async_patcher.patch('task', 'start', return_value=fake_actor_run)
+
+    async with Actor:
+        await Actor.call_task('some-task-id', logger=custom_logger)
+
+    assert run_waiting.get_streamed_log.call_args.kwargs['to_logger'] is custom_logger
+    assert run_waiting.get_status_message_watcher.call_args.kwargs['to_logger'] is custom_logger
+
+
+async def test_call_actor_task_without_logger_only_waits(
+    apify_client_async_patcher: ApifyClientAsyncPatcher, fake_actor_run: Run, run_waiting: SimpleNamespace
+) -> None:
+    """`Actor.call_task` with `logger=None` waits for the run without redirecting its log or status messages."""
+    apify_client_async_patcher.patch('task', 'start', return_value=fake_actor_run)
+
+    async with Actor:
+        run = await Actor.call_task('some-task-id', wait=timedelta(seconds=5), logger=None)
+
+    assert run is run_waiting.finished_run
+    run_waiting.get_streamed_log.assert_not_called()
+    run_waiting.get_status_message_watcher.assert_not_called()
+    [(_, kwargs)] = apify_client_async_patcher.calls['run']['wait_for_finish']
+    assert kwargs == {'wait_duration': timedelta(seconds=5)}
+
+
+async def test_call_actor_task_waits_for_the_run_when_the_log_redirect_fails(
+    apify_client_async_patcher: ApifyClientAsyncPatcher,
+    fake_actor_run: Run,
+    run_waiting: SimpleNamespace,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """`Actor.call_task` still waits for the started run when the redirect of its log cannot be set up."""
+    run_waiting.get_streamed_log.side_effect = RuntimeError('API is down')
+    apify_client_async_patcher.patch('task', 'start', return_value=fake_actor_run)
+
+    async with Actor:
+        run = await Actor.call_task('some-task-id')
+
+    assert run is run_waiting.finished_run
+    assert len(apify_client_async_patcher.calls['run']['wait_for_finish']) == 1
+    assert 'Failed to redirect the log of the run' in caplog.text
 
 
 async def test_start_actor_task(apify_client_async_patcher: ApifyClientAsyncPatcher, fake_actor_run: Run) -> None:
@@ -138,11 +253,12 @@ async def test_start_actor(apify_client_async_patcher: ApifyClientAsyncPatcher, 
     ('client_resource', 'client_method', 'sdk_method'),
     [
         pytest.param('actor', 'start', 'start', id='start'),
-        pytest.param('actor', 'call', 'call', id='call'),
-        pytest.param('task', 'start', 'start_task', id='start_task'),
-        pytest.param('task', 'call', 'call_task', id='call_task'),
+        pytest.param('actor', 'start', 'call', id='call'),
+        pytest.param('task', 'start', 'start_task', id='start-task'),
+        pytest.param('task', 'start', 'call_task', id='call-task'),
     ],
 )
+@pytest.mark.usefixtures('run_waiting')
 async def test_max_items_forwarded_to_client(
     apify_client_async_patcher: ApifyClientAsyncPatcher,
     fake_actor_run: Run,
@@ -164,12 +280,13 @@ async def test_max_items_forwarded_to_client(
     ('client_resource', 'client_method', 'sdk_method'),
     [
         pytest.param('actor', 'start', 'start', id='start'),
-        pytest.param('actor', 'call', 'call', id='call'),
-        pytest.param('task', 'start', 'start_task', id='start_task'),
-        pytest.param('task', 'call', 'call_task', id='call_task'),
+        pytest.param('actor', 'start', 'call', id='call'),
+        pytest.param('task', 'start', 'start_task', id='start-task'),
+        pytest.param('task', 'start', 'call_task', id='call-task'),
         pytest.param('run', 'resurrect', 'resurrect', id='resurrect'),
     ],
 )
+@pytest.mark.usefixtures('run_waiting')
 async def test_max_items_warns_deprecated(
     apify_client_async_patcher: ApifyClientAsyncPatcher,
     fake_actor_run: Run,
@@ -184,20 +301,23 @@ async def test_max_items_warns_deprecated(
         with pytest.warns(FutureWarning, match='`max_total_charge_usd`') as record:
             await getattr(Actor, sdk_method)('some-id', max_items=42)
 
-    assert len(record) == 1
-    assert record[0].filename == __file__
+    # The garbage collector can emit unrelated warnings, e.g. a `ResourceWarning`, inside the block.
+    future_warnings = [warning for warning in record if warning.category is FutureWarning]
+    assert len(future_warnings) == 1
+    assert future_warnings[0].filename == __file__
 
 
 @pytest.mark.parametrize(
     ('client_resource', 'client_method', 'sdk_method'),
     [
         pytest.param('actor', 'start', 'start', id='start'),
-        pytest.param('actor', 'call', 'call', id='call'),
-        pytest.param('task', 'start', 'start_task', id='start_task'),
-        pytest.param('task', 'call', 'call_task', id='call_task'),
+        pytest.param('actor', 'start', 'call', id='call'),
+        pytest.param('task', 'start', 'start_task', id='start-task'),
+        pytest.param('task', 'start', 'call_task', id='call-task'),
         pytest.param('run', 'resurrect', 'resurrect', id='resurrect'),
     ],
 )
+@pytest.mark.usefixtures('run_waiting')
 async def test_no_max_items_warning_without_max_items(
     apify_client_async_patcher: ApifyClientAsyncPatcher,
     fake_actor_run: Run,
@@ -218,11 +338,12 @@ async def test_no_max_items_warning_without_max_items(
     ('client_resource', 'client_method', 'sdk_method'),
     [
         pytest.param('actor', 'start', 'start', id='start'),
-        pytest.param('actor', 'call', 'call', id='call'),
-        pytest.param('task', 'start', 'start_task', id='start_task'),
-        pytest.param('task', 'call', 'call_task', id='call_task'),
+        pytest.param('actor', 'start', 'call', id='call'),
+        pytest.param('task', 'start', 'start_task', id='start-task'),
+        pytest.param('task', 'start', 'call_task', id='call-task'),
     ],
 )
+@pytest.mark.usefixtures('run_waiting')
 async def test_max_total_charge_usd_forwarded_to_client(
     apify_client_async_patcher: ApifyClientAsyncPatcher,
     fake_actor_run: Run,
@@ -346,6 +467,19 @@ async def test_add_webhook_fails_locally(caplog: pytest.LogCaptureFixture) -> No
     assert 'only supported when running on the Apify platform' in matching[0].message
 
 
+async def test_add_webhook_idempotency_key_warns_deprecated() -> None:
+    """Passing `idempotency_key` emits a `DeprecationWarning` that points at the caller."""
+    webhook = Webhook(event_types=['ACTOR.BUILD.ABORTED'], request_url='https://example.com')
+    async with Actor:
+        with pytest.warns(DeprecationWarning, match='`idempotency_key`') as record:
+            await Actor.add_webhook(webhook, idempotency_key='some-key')
+
+    # The garbage collector can emit unrelated warnings, e.g. a `ResourceWarning`, inside the block.
+    deprecation_warnings = [warning for warning in record if warning.category is DeprecationWarning]
+    assert len(deprecation_warnings) == 1
+    assert deprecation_warnings[0].filename == __file__
+
+
 async def test_set_status_message_locally(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level('INFO')
     async with Actor:
@@ -355,6 +489,74 @@ async def test_set_status_message_locally(caplog: pytest.LogCaptureFixture) -> N
     assert len(matching_records) == 1
     assert matching_records[0].levelname == 'INFO'
     assert '[Status message]: test-status-message' in matching_records[0].message
+
+
+async def test_set_status_message_returns_updated_run(
+    apify_client_async_patcher: ApifyClientAsyncPatcher,
+    fake_actor_run: Run,
+) -> None:
+    """`Actor.set_status_message` on the platform updates the run and returns it."""
+    apify_client_async_patcher.patch('run', 'update', return_value=fake_actor_run)
+
+    async with Actor:
+        Actor.configuration.is_at_home = True
+        Actor.configuration.actor_run_id = 'some-run-id'
+        run = await Actor.set_status_message('almost there', is_terminal=True)
+
+    assert run is fake_actor_run
+    update_kwargs = apify_client_async_patcher.calls['run']['update'][0][1]
+    assert update_kwargs == {'status_message': 'almost there', 'is_status_message_terminal': True}
+
+
+async def test_set_status_message_warns_when_update_fails(
+    apify_client_async_patcher: ApifyClientAsyncPatcher,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """`Actor.set_status_message` logs a warning and returns `None` when the run update raises."""
+
+    def failing_update(*_args: object, **_kwargs: object) -> Run:
+        raise RuntimeError('Boom')
+
+    apify_client_async_patcher.patch('run', 'update', replacement_method=failing_update)
+
+    async with Actor:
+        Actor.configuration.is_at_home = True
+        Actor.configuration.actor_run_id = 'some-run-id'
+        run = await Actor.set_status_message('almost there')
+
+    assert run is None
+    matching_records = [record for record in caplog.records if 'Failed to set status message' in record.message]
+    assert len(matching_records) == 1
+    assert matching_records[0].levelname == 'WARNING'
+    assert matching_records[0].message == 'Failed to set status message for Actor run with ID "some-run-id": Boom'
+
+
+async def test_set_status_message_warns_when_update_times_out(
+    apify_client_async_patcher: ApifyClientAsyncPatcher,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`Actor.set_status_message` logs a warning and returns `None` when the run update does not finish in time."""
+
+    async def hanging_update(*_args: object, **_kwargs: object) -> Run:
+        await asyncio.Event().wait()
+        raise AssertionError('unreachable')
+
+    apify_client_async_patcher.patch('run', 'update', replacement_method=hanging_update)
+    monkeypatch.setattr('apify._actor.STATUS_MESSAGE_UPDATE_TIMEOUT', timedelta(milliseconds=10))
+
+    async with Actor:
+        Actor.configuration.is_at_home = True
+        Actor.configuration.actor_run_id = 'some-run-id'
+        run = await Actor.set_status_message('almost there')
+
+    assert run is None
+    matching_records = [record for record in caplog.records if 'Failed to set status message' in record.message]
+    assert len(matching_records) == 1
+    assert matching_records[0].levelname == 'WARNING'
+    assert matching_records[0].message == (
+        'Failed to set status message for Actor run with ID "some-run-id": the update timed out after 0.01s.'
+    )
 
 
 async def test_set_terminal_status_message_locally(caplog: pytest.LogCaptureFixture) -> None:
@@ -398,13 +600,14 @@ async def test_off_removes_event_listener(monkeypatch: pytest.MonkeyPatch) -> No
 
 _ACTOR_REMOTE_METHODS = [
     pytest.param('actor', 'start', 'start', 'some-actor-id', id='start'),
-    pytest.param('actor', 'call', 'call', 'some-actor-id', id='call'),
-    pytest.param('task', 'start', 'start_task', 'some-task-id', id='start_task'),
-    pytest.param('task', 'call', 'call_task', 'some-task-id', id='call_task'),
+    pytest.param('actor', 'start', 'call', 'some-actor-id', id='call'),
+    pytest.param('task', 'start', 'start_task', 'some-task-id', id='start-task'),
+    pytest.param('task', 'start', 'call_task', 'some-task-id', id='call-task'),
 ]
 
 
 @pytest.mark.parametrize(('client_resource', 'client_method', 'actor_method_name', 'entity_id'), _ACTOR_REMOTE_METHODS)
+@pytest.mark.usefixtures('run_waiting')
 async def test_remote_method_with_webhooks(
     *,
     apify_client_async_patcher: ApifyClientAsyncPatcher,
@@ -432,6 +635,7 @@ async def test_remote_method_with_webhooks(
 
 
 @pytest.mark.parametrize(('client_resource', 'client_method', 'actor_method_name', 'entity_id'), _ACTOR_REMOTE_METHODS)
+@pytest.mark.usefixtures('run_waiting')
 async def test_remote_method_with_timedelta_timeout(
     *,
     apify_client_async_patcher: ApifyClientAsyncPatcher,
@@ -520,39 +724,45 @@ async def test_get_remaining_time_returns_positive_when_timeout_in_future() -> N
         assert result <= timedelta(minutes=5)
 
 
-@pytest.mark.parametrize('method_name', ['start', 'call'])
+@pytest.mark.parametrize('method_name', [pytest.param('start', id='start'), pytest.param('call', id='call')])
+@pytest.mark.usefixtures('run_waiting')
 async def test_actor_start_and_call_skipped_when_no_inherited_time_remains(
     apify_client_async_patcher: ApifyClientAsyncPatcher,
+    fake_actor_run: Run,
     method_name: str,
 ) -> None:
     """Test that Actor.start/Actor.call with `timeout='inherit'` is skipped when the run is past its timeout."""
-    apify_client_async_patcher.patch('actor', method_name, return_value=Mock())
+    apify_client_async_patcher.patch('actor', 'start', return_value=fake_actor_run)
 
-    async with Actor:
+    # Child run tracking would write to the platform storage once the Actor pretends to be at home.
+    async with Actor(track_child_runs=False):
         Actor.configuration.is_at_home = True
         Actor.configuration.timeout_at = datetime.now(tz=UTC) - timedelta(minutes=5)
         await getattr(Actor, method_name)('some-actor-id', timeout='inherit')
 
-    assert len(apify_client_async_patcher.calls['actor'][method_name]) == 1
-    assert apify_client_async_patcher.calls['actor'][method_name][0][1]['run_timeout'] == timedelta(seconds=1)
+    assert len(apify_client_async_patcher.calls['actor']['start']) == 1
+    assert apify_client_async_patcher.calls['actor']['start'][0][1]['run_timeout'] == timedelta(seconds=1)
 
 
 @pytest.mark.parametrize(
     ('client_method', 'actor_method_name'),
     [
-        pytest.param('start', 'start_task', id='start_task'),
-        pytest.param('call', 'call_task', id='call_task'),
+        pytest.param('start', 'start_task', id='start-task'),
+        pytest.param('start', 'call_task', id='call-task'),
     ],
 )
+@pytest.mark.usefixtures('run_waiting')
 async def test_actor_task_methods_skipped_when_no_inherited_time_remains(
     apify_client_async_patcher: ApifyClientAsyncPatcher,
+    fake_actor_run: Run,
     client_method: str,
     actor_method_name: str,
 ) -> None:
     """Test that start_task/call_task with `timeout='inherit'` is skipped when the run is past its timeout."""
-    apify_client_async_patcher.patch('task', client_method, return_value=Mock())
+    apify_client_async_patcher.patch('task', client_method, return_value=fake_actor_run)
 
-    async with Actor:
+    # Child run tracking would write to the platform storage once the Actor pretends to be at home.
+    async with Actor(track_child_runs=False):
         Actor.configuration.is_at_home = True
         Actor.configuration.timeout_at = datetime.now(tz=UTC) - timedelta(minutes=5)
         await getattr(Actor, actor_method_name)('some-task-id', timeout='inherit')

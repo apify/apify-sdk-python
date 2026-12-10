@@ -37,7 +37,7 @@ jobs:
       checks: read
     steps:
       - name: Wait for checks
-        uses: apify/actions/wait-for-checks@v1.6.2
+        uses: apify/actions/wait-for-checks@v1.9.0
         with:
           ref: ${{ github.sha }}
           check-regexp: ^Checks
@@ -49,10 +49,10 @@ jobs:
     outputs:
       version_number: ${{ steps.release_prepare.outputs.version_number }}
       tag_name: ${{ steps.release_prepare.outputs.tag_name }}
-      changelog: ${{ steps.release_prepare.outputs.changelog }}
+      changelog_artifact_name: ${{ steps.release_prepare.outputs.changelog_artifact_name }}
       release_notes: ${{ steps.release_prepare.outputs.release_notes }}
     steps:
-      - uses: apify/actions/git-cliff-release@v1.6.2
+      - uses: apify/actions/git-cliff-release@v1.9.0
         name: Release prepare
         id: release_prepare
         with:
@@ -63,13 +63,22 @@ jobs:
   changelog_update:
     name: Changelog update
     needs: [release_prepare]
+    runs-on: ubuntu-latest
+    environment:
+      name: automation
+      deployment: false
     permissions:
       contents: write
-    uses: apify/workflows/.github/workflows/python_bump_and_update_changelog.yaml@main
-    with:
-      version_number: ${{ needs.release_prepare.outputs.version_number }}
-      changelog: ${{ needs.release_prepare.outputs.changelog }}
-    secrets: inherit
+    outputs:
+      changelog_commitish: ${{ steps.changelog_update.outputs.changelog-commitish }}
+    steps:
+      - name: Bump version and update changelog
+        id: changelog_update
+        uses: apify/actions/python-bump-and-update-changelog@v1.9.0
+        with:
+          version-number: ${{ needs.release_prepare.outputs.version_number }}
+          changelog-artifact-name: ${{ needs.release_prepare.outputs.changelog_artifact_name }}
+          apify-service-account-github-token: ${{ secrets.APIFY_SERVICE_ACCOUNT_GITHUB_TOKEN }}
 
   github_release:
     name: GitHub release
@@ -81,46 +90,31 @@ jobs:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - name: GitHub release
-        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
+        uses: softprops/action-gh-release@v3.0.5
         with:
           tag_name: ${{ needs.release_prepare.outputs.tag_name }}
           name: ${{ needs.release_prepare.outputs.version_number }}
           target_commitish: ${{ needs.changelog_update.outputs.changelog_commitish }}
           body: ${{ needs.release_prepare.outputs.release_notes }}
 
+  # Publishing runs as a separate workflow run of `publish_to_pypi.yaml` (see the comment there).
   pypi_publish:
     name: PyPI publish
     needs: [release_prepare, changelog_update]
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-      id-token: write # Required for OIDC authentication.
-    environment:
-      name: pypi
-      url: https://pypi.org/project/apify
+      actions: write # Required by execute-workflow.
     steps:
-      - name: Prepare distribution
-        uses: apify/actions/prepare-pypi-distribution@v1.6.2
+      - name: Dispatch PyPI publish workflow
+        uses: apify/actions/execute-workflow@v1.9.0
         with:
-          package_name: apify
-          is_prerelease: ""
-          version_number: ${{ needs.release_prepare.outputs.version_number }}
-          ref: ${{ needs.changelog_update.outputs.changelog_commitish }}
-
-      - name: Verify built package
-        uses: apify/actions/python-package-check@v1.6.2
-        with:
-          package_name: apify
-          dist_dir: dist
-          python_version: "3.14"
-          smoke_code: |
-            from apify import Actor, Configuration, ProxyConfiguration
-            Configuration()
-            ProxyConfiguration()
-
-      # Publish the package to PyPI using PyPA official GitHub action with OIDC authentication.
-      - name: Publish package to PyPI
-        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+          workflow: publish_to_pypi.yaml
+          inputs: >
+            {
+              "version_number": "${{ needs.release_prepare.outputs.version_number }}",
+              "ref": "${{ needs.changelog_update.outputs.changelog_commitish }}",
+              "is_prerelease": "false"
+            }
 
   version_docs:
     name: Version docs
@@ -137,6 +131,8 @@ jobs:
 
   doc_release:
     name: Doc release
+    # The `github-pages` environment deploys only from `master`, so a release from a `release-v*` branch skips the docs.
+    if: github.ref_name == 'master'
     needs: [changelog_update, pypi_publish, version_docs]
     permissions:
       contents: write
@@ -154,15 +150,20 @@ jobs:
 
   trigger_docker_build:
     name: Trigger Docker image build
-    needs: [release_prepare, changelog_update]
+    # The Docker images take the SDK version from PyPI, so the build must start after the publish.
+    needs: [release_prepare, changelog_update, pypi_publish]
     runs-on: ubuntu-latest
+    environment:
+      name: automation
+      deployment: false
     steps:
       # Trigger building the Python Docker images in apify/apify-actor-docker repo
       - name: Trigger Docker image build
         run: |
           gh api -X POST "/repos/apify/apify-actor-docker/dispatches" \
-            -F event_type=build-python-images \
-            -F 'client_payload[release_tag]=latest' \
-            -F 'client_payload[apify_version]=${{ needs.release_prepare.outputs.version_number }}'
+            -f event_type=build-python-images \
+            -f 'client_payload[release_tag]=latest' \
+            -f "client_payload[apify_version]=${APIFY_VERSION}"
         env:
+          APIFY_VERSION: ${{ needs.release_prepare.outputs.version_number }}
           GH_TOKEN: ${{ secrets.APIFY_SERVICE_ACCOUNT_GITHUB_TOKEN }}
