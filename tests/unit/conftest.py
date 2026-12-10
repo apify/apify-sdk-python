@@ -69,6 +69,12 @@ def prepare_test_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Callabl
 
         apify._actor.Actor._active = False
 
+        # These warnings are emitted once per process, so let each test see them again.
+        apify._actor._warn_child_runs_experimental.cache_clear()
+        apify._actor._warn_max_items_deprecated.cache_clear()
+        apify._actor._warn_get_env_deprecated.cache_clear()
+        apify._actor._warn_webhook_idempotency_key_deprecated.cache_clear()
+
         # Set the environment variable for the local storage directory to the temporary path.
         monkeypatch.setenv(ApifyEnvVars.LOCAL_STORAGE_DIR, str(tmp_path))
 
