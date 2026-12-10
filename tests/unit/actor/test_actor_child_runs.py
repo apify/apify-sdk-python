@@ -347,7 +347,7 @@ async def test_named_call_waits_for_reattached_run(apify_client_async_patcher: A
         run = await Actor.call('some-actor', run_name='scrape-eu')
 
     assert run.status == 'SUCCEEDED'
-    assert get_streamed_log.call_args.kwargs['from_start'] is False
+    assert get_streamed_log.call_args.kwargs['since'] is not None
     streamed_log.__aenter__.assert_awaited_once()
 
 
@@ -364,7 +364,7 @@ async def test_named_call_streams_new_run_log_from_start(apify_client_async_patc
 
     assert run.id == 'new-run'
     assert run.status == 'SUCCEEDED'
-    assert get_streamed_log.call_args.kwargs['from_start'] is True
+    assert get_streamed_log.call_args.kwargs['since'] is None
     assert apify_client_async_patcher.calls['actor']['call'] == []
 
 
@@ -523,14 +523,14 @@ async def test_named_call_task_waits_for_reattached_run(apify_client_async_patch
 
 
 @pytest.mark.parametrize(
-    ('is_recorded', 'from_start'),
+    ('is_recorded', 'streams_from_start'),
     [
         pytest.param(False, True, id='new run'),
         pytest.param(True, False, id='reattached run'),
     ],
 )
 async def test_named_call_task_streams_run_log(
-    apify_client_async_patcher: ApifyClientAsyncPatcher, *, is_recorded: bool, from_start: bool
+    apify_client_async_patcher: ApifyClientAsyncPatcher, *, is_recorded: bool, streams_from_start: bool
 ) -> None:
     """A named task call streams the log of a new run from the start, and only the new lines of a reattached run."""
     streamed_log = MagicMock()
@@ -547,7 +547,7 @@ async def test_named_call_task_streams_run_log(
         run = await Actor.call_task('some-task', run_name='scrape-eu')
 
     assert run.status == 'SUCCEEDED'
-    assert get_streamed_log.call_args.kwargs['from_start'] is from_start
+    assert (get_streamed_log.call_args.kwargs['since'] is None) is streams_from_start
     streamed_log.__aenter__.assert_awaited_once()
 
 

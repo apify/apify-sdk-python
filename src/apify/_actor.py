@@ -1536,7 +1536,12 @@ class _ActorType:
         )
         # A recorded run was started by an earlier call, so only its new log lines are streamed.
         run = await self._wait_for_child_run(
-            key, client.run(started_run.id), started_run, wait=wait, logger=logger, from_start=is_new
+            key,
+            client.run(started_run.id),
+            started_run,
+            wait=wait,
+            logger=logger,
+            since=None if is_new else datetime.now(tz=UTC),
         )
 
         if run is None:
@@ -1643,12 +1648,12 @@ class _ActorType:
         *,
         wait: timedelta | None,
         logger: logging.Logger | Literal['default'] | None,
-        from_start: bool,
+        since: datetime | None,
     ) -> Run | None:
         if run.status in TERMINAL_RUN_STATUSES:
             return run
 
-        finished_run = await self._wait_for_run(run_client, wait=wait, logger=logger, from_start=from_start)
+        finished_run = await self._wait_for_run(run_client, wait=wait, logger=logger, since=since)
 
         if key is not None and finished_run is not None:
             await self._child_run_registry.update(key, finished_run)
@@ -1660,7 +1665,7 @@ class _ActorType:
         *,
         wait: timedelta | None,
         logger: logging.Logger | Literal['default'] | None,
-        from_start: bool,
+        since: datetime | None,
     ) -> Run | None:
         """Wait for a run to finish, and redirect its log and status messages to `logger` meanwhile."""
         run_id = run_client.resource_id
@@ -1674,7 +1679,7 @@ class _ActorType:
             to_logger = None if logger == 'default' else logger
             try:
                 status_redirector = await run_client.get_status_message_watcher(to_logger=to_logger)
-                streamed_log = await run_client.get_streamed_log(to_logger=to_logger, from_start=from_start)
+                streamed_log = await run_client.get_streamed_log(to_logger=to_logger, since=since)
             except Exception:
                 # The run is already started, so a failed redirect must not hide it from the caller.
                 self.log.warning(
@@ -1922,7 +1927,12 @@ class _ActorType:
         )
         # A recorded run was started by an earlier call, so only its new log lines are streamed.
         run = await self._wait_for_child_run(
-            key, client.run(started_run.id), started_run, wait=wait, logger=logger, from_start=is_new
+            key,
+            client.run(started_run.id),
+            started_run,
+            wait=wait,
+            logger=logger,
+            since=None if is_new else datetime.now(tz=UTC),
         )
 
         if run is None:
