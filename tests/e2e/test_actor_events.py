@@ -1,11 +1,16 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import timedelta
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
+
+import websockets.asyncio.client
 
 from .._utils import poll_until_condition
 from apify import Actor
+from apify.events import ExternalEventListener
 
 if TYPE_CHECKING:
     from apify_client import ApifyClientAsync
@@ -253,3 +258,74 @@ async def test_migrating_listeners_run_before_reboot(
         record = await kvs.get_record(key)
         assert record is not None, f'The listener did not write {key}.'
         assert record['value'] == {'received': True}
+
+
+async def test_external_events_are_received_over_websocket(
+    make_actor: MakeActorFunction,
+    apify_client_async: ApifyClientAsync,
+) -> None:
+    """Custom events sent to the public URL of a run reach the listeners registered with `Actor.on`."""
+
+    async def main() -> None:
+        from typing import Any
+
+        async def print_event(data: Any) -> None:
+            print(f'Received external event: {data}', flush=True)
+
+        async with Actor:
+            Actor.on('message', print_event)
+            await Actor.external_event_listener.start()
+            Actor.log.info('Waiting for external events')
+            await asyncio.sleep(300)
+
+    actor = await make_actor(label='actor-external-events', main_func=main)
+    run = await actor.start()
+    run_client = apify_client_async.run(run.id)
+    log_client = run_client.log()
+
+    # Send the events only once the websocket server runs. The container startup time is highly variable, so poll the
+    # log with a growing interval.
+    log = await poll_until_condition(
+        log_client.get,
+        lambda log: bool(log and 'Waiting for external events' in log),
+        timeout=300,
+        poll_interval=2,
+        backoff_factor=1.2,
+    )
+    assert log is not None
+    assert 'Waiting for external events' in log, f'The run did not start waiting in time:\n{log}'
+
+    token_record = await run_client.key_value_store().get_record('APIFY_EXTERNAL_EVENTS_TOKEN')
+    assert token_record is not None, 'The run did not store the token for the senders of external events.'
+    token = token_record['value']
+
+    started_run = await run_client.get()
+    assert started_run is not None
+    assert started_run.container_url is not None
+    container_host = urlsplit(str(started_run.container_url)).netloc
+    events_url = f'wss://{container_host}{ExternalEventListener.PATH}'
+
+    event_texts = ['first custom event', 'second custom event', 'third custom event']
+    headers = {'Authorization': f'Bearer {token}'}
+
+    async with websockets.asyncio.client.connect(events_url, additional_headers=headers) as websocket:
+        for event_text in event_texts:
+            await websocket.send(json.dumps({'name': 'message', 'data': event_text}))
+            response = json.loads(await websocket.recv())
+            assert response == {'accepted': True}
+
+    await run_client.abort()
+    run_result = await run_client.wait_for_finish(wait_duration=timedelta(seconds=600))
+    assert run_result is not None
+    assert run_result.status == 'ABORTED'
+
+    # The last log lines of an aborted run can take a moment to show up in the stored log.
+    log = await poll_until_condition(
+        log_client.get,
+        lambda log: bool(log and all(event_text in log for event_text in event_texts)),
+        timeout=60,
+        poll_interval=2,
+    )
+    assert log is not None
+    for event_text in event_texts:
+        assert f'Received external event: {event_text}' in log
