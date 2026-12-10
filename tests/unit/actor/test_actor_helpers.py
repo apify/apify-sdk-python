@@ -78,7 +78,7 @@ def run_waiting(apify_client_async_patcher: ApifyClientAsyncPatcher, fake_actor_
     """
     mocks = SimpleNamespace(
         finished_run=fake_actor_run.model_copy(update={'status': 'SUCCEEDED'}),
-        get_streamed_log=Mock(return_value=MagicMock()),
+        get_streamed_log=Mock(return_value=MagicMock(last_redirected_at=None)),
         get_status_message_watcher=Mock(return_value=MagicMock()),
     )
     apify_client_async_patcher.patch('run', 'wait_for_finish', return_value=mocks.finished_run)
@@ -167,7 +167,7 @@ async def test_call_actor_task_streams_run_log_by_default(
     async with Actor:
         await Actor.call_task('some-task-id')
 
-    assert run_waiting.get_streamed_log.call_args.kwargs == {'to_logger': None, 'from_start': True}
+    assert run_waiting.get_streamed_log.call_args.kwargs == {'to_logger': None, 'since': None}
     assert run_waiting.get_status_message_watcher.call_args.kwargs == {'to_logger': None}
     run_waiting.get_streamed_log.return_value.__aenter__.assert_awaited_once()
     run_waiting.get_status_message_watcher.return_value.__aenter__.assert_awaited_once()
