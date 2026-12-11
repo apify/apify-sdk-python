@@ -231,18 +231,7 @@ jobs:
   e2e_tests:
     name: E2E tests (${{ matrix.python-version }}, ${{ matrix.os }})
 
-    if: >-
-      ${{
-        inputs.run_tests && (
-          (github.event_name == 'pull_request' && github.event.pull_request.head.repo.owner.login == 'apify') ||
-          (github.event_name == 'push' && github.ref == 'refs/heads/master') ||
-          github.event_name == 'workflow_dispatch'
-        )
-      }}
-
-    environment:
-      name: ${{ github.event_name == 'pull_request' && 'e2e-tests-pr' || 'e2e-tests' }}
-      deployment: false
+    if: inputs.run_tests
 
     strategy:
       matrix:
@@ -250,20 +239,24 @@ jobs:
         python-version: ["3.11", "3.15"]
 
     runs-on: ${{ matrix.os }}
-
-    # Limit E2E tests to at most 2 concurrently running jobs across all workflow runs in the repository
-    # to avoid hitting the Apify API rate limits. A concurrency group allows only one running job, so each
-    # matrix entry gets its own group (one slot per Python version).
-    concurrency:
-      group: e2e-tests-${{ matrix.python-version }}
-      cancel-in-progress: false
+    timeout-minutes: 60
 
     env:
       TESTS_CONCURRENCY: "16"
+      # The E2E tests run against the local Actor runtime, which accepts any non-empty token.
+      APIFY_TEST_USER_API_TOKEN: local-actor-runtime-token
+      APIFY_INTEGRATION_TESTS_API_URL: http://localhost:3333
+      APIFY_E2E_TESTS_ON_ACTOR_RUNTIME: "1"
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
+
+      - name: Set up Node
+        uses: actions/setup-node@v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          check-latest: true
 
       - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@v7.1.0
@@ -278,25 +271,27 @@ jobs:
       - name: Install Python dependencies
         run: uv run poe install-dev
 
-      - name: Run E2E tests
-        run: uv run poe e2e-tests-cov
-        env:
-          APIFY_TEST_USER_API_TOKEN: ${{ secrets.APIFY_TEST_USER_PYTHON_SDK_API_TOKEN }}
+      - name: Install Apify CLI
+        run: |
+          npm install --global apify-cli@latest
+          apify --version
 
-      - name: Upload E2E test coverage
-        if: >-
-          ${{
-            matrix.os == 'ubuntu-latest' &&
-            matrix.python-version == '3.15' &&
-            env.CODECOV_TOKEN != ''
-          }}
-        uses: codecov/codecov-action@v7.1.1
-        env:
-          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
-        with:
-          token: ${{ env.CODECOV_TOKEN }}
-          files: coverage-e2e.xml
-          flags: e2e
+      - name: Start the local Actor runtime
+        run: |
+          apify runtime install
+          apify runtime start --detach
+          curl --fail --silent --show-error --retry 30 --retry-delay 2 --retry-all-errors \
+            --header "Authorization: Bearer $APIFY_TEST_USER_API_TOKEN" \
+            "$APIFY_INTEGRATION_TESTS_API_URL/v2/users/me"
+          # The CLI starts the container with `--rm`, so its log is lost if the runtime exits. Keep a copy.
+          nohup docker logs --follow apify-actor-runtime > "$RUNNER_TEMP/actor-runtime.log" 2>&1 &
+
+      - name: Run E2E tests
+        run: uv run poe e2e-tests
+
+      - name: Print the Actor runtime log
+        if: failure()
+        run: tail --lines 500 "$RUNNER_TEMP/actor-runtime.log"
 
   package_check:
     name: Package check

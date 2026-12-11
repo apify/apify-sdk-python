@@ -29,9 +29,11 @@ if TYPE_CHECKING:
 
 _TOKEN_ENV_VAR = 'APIFY_TEST_USER_API_TOKEN'
 _API_URL_ENV_VAR = 'APIFY_INTEGRATION_TESTS_API_URL'
+_ACTOR_RUNTIME_ENV_VAR = 'APIFY_E2E_TESTS_ON_ACTOR_RUNTIME'
 _SDK_ROOT_PATH = Path(__file__).parent.parent.parent.resolve()
 _PYTHON_VERSION = f'{sys.version_info[0]}.{sys.version_info[1]}'
 _MAX_BUILD_ATTEMPTS = 2
+_SKIP_ON_ACTOR_RUNTIME_MARKER = 'skip_on_actor_runtime'
 
 # The Actors in these suites install browsers or Scrapy into their images, so their platform builds take several
 # times longer than the rest of the suite.
@@ -44,12 +46,23 @@ CHARGE_PROPAGATION_TIMEOUT = 120
 
 
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
-    """Schedule the tests with the heaviest Actor images first.
+    """Schedule the tests with the heaviest Actor images first, and skip the tests the local Actor runtime can't run.
 
     pytest-xdist distributes the collection in order, so the longest tests have to come first for the workers to
     finish at roughly the same time.
     """
     items.sort(key=lambda item: not item.nodeid.startswith(_HEAVY_IMAGE_SUITES))
+
+    if os.getenv(_ACTOR_RUNTIME_ENV_VAR) != '1':
+        return
+
+    for item in items:
+        marker = item.get_closest_marker(_SKIP_ON_ACTOR_RUNTIME_MARKER)
+        if marker is None:
+            continue
+
+        reason = marker.kwargs['reason']
+        item.add_marker(pytest.mark.skip(reason=f'Not supported by the local Actor runtime: {reason}'))
 
 
 @pytest.fixture(scope='session')
@@ -339,7 +352,7 @@ def make_actor(
         actor_client = apify_client.actor(actor_id)
         actor = actor_client.get()
 
-        if actor is not None and actor.pricing_infos is not None:
+        if actor is not None and actor.pricing_infos:
             # Convert Pydantic models to dicts before mixing with plain dict
             existing_pricing_infos = [pi.model_dump(by_alias=True, exclude_none=True) for pi in actor.pricing_infos]
             # The API requires the new record to start strictly after all existing records.

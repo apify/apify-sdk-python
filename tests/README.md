@@ -4,9 +4,9 @@ The tests have three levels:
 
 - [Unit tests](#unit-tests) (`tests/unit`) mock the Apify API and need no credentials.
 - [Integration tests](#integration-tests) (`tests/integration`) call the real Apify API without deploying Actors.
-- [E2E tests](#e2e-tests) (`tests/e2e`) build and run Actors on the Apify platform.
+- [E2E tests](#e2e-tests) (`tests/e2e`) build and run Actors on the local Actor runtime or on the Apify platform.
 
-Use the lowest level that can test what you need. Integration tests run faster than E2E tests and you can debug them locally, so write an E2E test only when the test needs an Actor built and running on the platform.
+Use the lowest level that can test what you need. Integration tests run faster than E2E tests and you can debug them locally, so write an E2E test only when the test needs an Actor built and running.
 
 ## Fixtures shared by several levels
 
@@ -66,9 +66,27 @@ To run them against a different environment, also set `APIFY_INTEGRATION_TESTS_A
 
 ## E2E tests
 
-E2E tests build Actors that use the SDK and run them on the Apify platform. Building and deploying the Actors makes them the slowest level.
+E2E tests build Actors that use the SDK and run them. Building the Actors makes them the slowest level.
 
-### Running E2E tests
+The tests run against the [local Actor runtime](https://docs.apify.com/actors/development/test-and-debug/actor-runtime), a local Apify platform in a single container, or against the Apify platform. CI uses the runtime, so the E2E tests need no Apify account there.
+
+### Running E2E tests on the local Actor runtime
+
+You need Docker or Podman and the [Apify CLI](https://docs.apify.com/cli). The runtime accepts any non-empty token.
+
+```bash
+apify runtime install
+apify runtime start --detach
+
+export APIFY_INTEGRATION_TESTS_API_URL=http://localhost:3333
+export APIFY_TEST_USER_API_TOKEN=local-actor-runtime-token
+export APIFY_E2E_TESTS_ON_ACTOR_RUNTIME=1
+uv run poe e2e-tests
+```
+
+The runtime gives a run the CPU share that the platform derives from the run's memory. A test Actor with the default 256 MB gets 1/16 of a CPU core, so it starts slowly.
+
+### Running E2E tests on the Apify platform
 
 ```bash
 export APIFY_TEST_USER_API_TOKEN=<your-token>
@@ -76,6 +94,20 @@ uv run poe e2e-tests
 ```
 
 To run them against a different environment, also set `APIFY_INTEGRATION_TESTS_API_URL`.
+
+### Tests the local Actor runtime can't run
+
+The runtime doesn't emulate the whole platform, for example metamorph, multi-tenant Actor Standby, and Apify Proxy. Mark a test that needs such a feature with `skip_on_actor_runtime` and the reason:
+
+```python
+@pytest.mark.skip_on_actor_runtime(reason='Metamorph is not emulated.')
+async def test_actor_metamorphs_into_another_actor(
+    make_actor: MakeActorFunction,
+    run_actor: RunActorFunction,
+) -> None: ...
+```
+
+With `APIFY_E2E_TESTS_ON_ACTOR_RUNTIME=1`, the marked tests are skipped. Without it, the marker has no effect. CI doesn't run the marked tests, so run them on the platform yourself after changing them.
 
 ### E2E test fixtures
 
