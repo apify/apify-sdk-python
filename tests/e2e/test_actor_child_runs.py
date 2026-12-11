@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import itertools
-import re
+import logging
 from datetime import timedelta
 from typing import TYPE_CHECKING
 
@@ -12,8 +12,11 @@ from apify_client.errors import ApifyApiError
 from .._utils import generate_unique_resource_name, poll_until_condition
 from apify import Actor
 from apify._child_runs import CHILD_RUNS_KEY, TERMINAL_RUN_STATUSES
+from apify._consts import ApifyEnvVars
 
 if TYPE_CHECKING:
+    import pytest
+
     from apify_client import ApifyClientAsync
 
     from .conftest import MakeActorFunction, RunActorFunction
@@ -820,55 +823,65 @@ async def test_child_run_client_iterates_dataset_items_while_child_runs(
         await abort_run_and_child_runs(apify_client_async, run_result.id)
 
 
-async def test_child_run_log_redirect_continues_after_resurrection(
+async def test_child_run_log_redirect_continues_in_the_next_parent_process(
     make_actor: MakeActorFunction,
     apify_client_async: ApifyClientAsync,
+    apify_token: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A resurrected parent redirects each child log line exactly once, also the ones logged while it was down."""
-    line_count = 10
+    """A parent that reattaches to its child run redirects each of its log lines once, also the ones it missed.
+
+    The parent runs in the test process, and leaving and entering the `Actor` again stands for its next process.
+    """
+    line_count = 5
 
     async def main() -> None:
-        from datetime import timedelta
-
         async with Actor:
-            actor_input = (await Actor.get_input()) or {}
-            if actor_input.get('is_child') is True:
-                for number in range(1, 11):
-                    Actor.log.info(f'child-line-{number:02d}')
-                    await asyncio.sleep(1)
+            for number in range(1, 6):
+                Actor.log.info(f'child-line-{number:02d}')
+                await asyncio.sleep(1)
+
+    child_actor = await make_actor(label='child-run-log-reattach', main_func=main)
+    child_actor_id = child_actor.resource_id
+    assert child_actor_id is not None
+    monkeypatch.setenv(ApifyEnvVars.TOKEN, apify_token)
+
+    redirected_lines: list[str] = []
+    child_line_redirected = asyncio.Event()
+
+    class RedirectedLines(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            message = record.getMessage()
+            # The logger also gets the status messages of the child run.
+            if message.startswith('Status: '):
                 return
+            redirected_lines.append(message)
+            if 'child-line-' in message:
+                child_line_redirected.set()
 
-            actor_id = Actor.configuration.actor_id or ''
-            is_resurrected = bool(await Actor.child_runs())
-            # The first process of the parent finishes while the child run still logs.
-            wait = None if is_resurrected else timedelta(seconds=3)
-            await Actor.call(actor_id=actor_id, run_input={'is_child': True}, run_name='child', wait=wait)
+    redirect_logger = logging.getLogger(generate_unique_resource_name('child-run-log'))
+    redirect_logger.setLevel(logging.DEBUG)
+    redirect_logger.addHandler(RedirectedLines())
 
-    actor = await make_actor(label='child-run-log-resurrect', main_func=main)
-    parent_run = await actor.start()
-    parent_run_client = apify_client_async.run(parent_run.id)
-    stopped_run = await parent_run_client.wait_for_finish(wait_duration=timedelta(seconds=300))
-    assert stopped_run is not None
-    assert stopped_run.status == 'SUCCEEDED'
-    log_before_resurrection = await parent_run_client.log().get() or ''
-    # The default redirect logger prefixes each redirected line with the name of the Actor and the ID of the run.
-    redirect_prefix = re.search(
-        r'\[apify\.python-sdk-tests-child-run-log-resurrect\S* runId:(\w+)\] -> ', log_before_resurrection
-    )
-    assert redirect_prefix is not None
-    child_run_id = redirect_prefix.group(1)
-    assert f'child-line-{line_count:02d}' not in log_before_resurrection
+    # Leaving the `Actor` exits the process by default, which would end the test.
+    async with Actor(exit_process=False):
+        call = asyncio.create_task(Actor.call(child_actor_id, run_name='child', logger=redirect_logger))
+        async with asyncio.timeout(120):
+            await child_line_redirected.wait()
+        call.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await call
 
-    # The child run went on while the parent was exiting, and nothing redirected its log. The redirect ends several
-    # seconds before the parent run is finished, so no extra wait is needed.
-    await parent_run_client.resurrect()
-    resurrected_run = await parent_run_client.wait_for_finish(wait_duration=timedelta(seconds=300))
-    assert resurrected_run is not None
-    assert resurrected_run.status == 'SUCCEEDED'
+    lines_before_reattach = list(redirected_lines)
+    assert not any(f'child-line-{line_count:02d}' in line for line in lines_before_reattach)
+    # The child run goes on, and nothing redirects its log.
+    await asyncio.sleep(2)
 
-    parent_log = await parent_run_client.log().get() or ''
-    child_log = await apify_client_async.run(child_run_id).log().get() or ''
+    async with Actor(exit_process=False):
+        run = await Actor.call(child_actor_id, run_name='child', logger=redirect_logger)
+
+    assert run.status == 'SUCCEEDED'
+    child_log = await apify_client_async.run(run.id).log().get(raw=True) or ''
     child_lines = [line.strip() for line in child_log.splitlines() if line.strip()]
     assert len(child_lines) >= line_count
-    redirect_counts = {line: parent_log.count(f'-> {line}') for line in child_lines}
-    assert redirect_counts == dict.fromkeys(child_lines, 1), parent_log
+    assert redirected_lines == child_lines
