@@ -1621,7 +1621,7 @@ class _ActorType:
             require_json_input=is_implicit,
         )
         key = implicit_key(checksum) if run_name is None else name_key(run_name)
-        run, _ = await self._child_run_registry.find_or_start(
+        run = await self._child_run_registry.find_or_start(
             key,
             checksum=checksum,
             client=client,

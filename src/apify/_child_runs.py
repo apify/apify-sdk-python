@@ -509,7 +509,7 @@ class ChildRunRegistry:
         start_run: Callable[[], Awaitable[Run]],
         abort_with_parent: bool | None = None,
         wait_for_resources: bool | timedelta = False,
-    ) -> tuple[Run, bool]:
+    ) -> Run:
         """Return the run recorded under `key`, or start one when there is none.
 
         A recorded run is returned in whatever status it is in. Only a recorded run that the API no longer knows is
@@ -528,7 +528,7 @@ class ChildRunRegistry:
                 long after the first rejection and raises the last error.
 
         Returns:
-            The run, and whether it was newly started.
+            The run.
 
         Raises:
             ValueError: If the run recorded under `key` was started with a different request.
@@ -571,7 +571,7 @@ class ChildRunRegistry:
                     if updated_record != current_record:
                         await self._store(key, updated_record)
                     self._clients[key] = client
-                    return run, False
+                    return run
 
                 logger.warning(
                     'Child run "%s" no longer exists, starting a new run in its place',
@@ -597,7 +597,7 @@ class ChildRunRegistry:
                 wait_for_resources=wait_for_resources,
             )
             self._clients[key] = client
-            return run, True
+            return run
 
     async def start(
         self,

@@ -1620,9 +1620,9 @@ async def test_named_start_queued_behind_a_start_in_flight_returns_its_run_once_
         await asyncio.sleep(0)
         release.set()
         await asyncio.gather(first_start, abort_task)
-        run, is_new = await queued_start
+        run = await queued_start
 
-    assert (run.id, is_new) == ('new-run', False)
+    assert run.id == 'new-run'
     queued_start_run.assert_not_awaited()
     client.run.return_value.abort.assert_awaited_once_with(gracefully=True)
 
@@ -2606,7 +2606,7 @@ async def test_paused_starts_send_no_request_until_they_are_resumed() -> None:
         start_run.assert_not_awaited()
         await asyncio.wait_for(registry.wait_for_starts_in_flight(), timeout=1)
         registry.resume_starts()
-        run, _ = await asyncio.wait_for(start, timeout=1)
+        run = await asyncio.wait_for(start, timeout=1)
 
     assert run.id == 'new-run'
 
@@ -3076,7 +3076,7 @@ async def test_concurrency_limit_starts_a_waiting_call_when_a_run_finishes_durin
         await fetch_started.wait()
         await registry.update(name_key('first'), make_run('first-run', 'SUCCEEDED'))
         release_fetch.set()
-        run, _ = await asyncio.wait_for(second, timeout=1)
+        run = await asyncio.wait_for(second, timeout=1)
 
     assert run.id == 'second-run'
 
