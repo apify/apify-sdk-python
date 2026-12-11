@@ -79,8 +79,8 @@ def _client_from_new_client(api_url: str) -> ApifyClientAsync:
 @pytest.mark.parametrize(
     'client_factory',
     [
-        pytest.param(_client_from_configuration, id='storage_api_client'),
-        pytest.param(_client_from_new_client, id='actor_new_client'),
+        pytest.param(_client_from_configuration, id='storage-api-client'),
+        pytest.param(_client_from_new_client, id='actor-new-client'),
     ],
 )
 async def test_sdk_client_compresses_request_body_with_brotli(

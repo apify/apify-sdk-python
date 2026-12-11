@@ -161,8 +161,8 @@ async def test_named_start_records_run_in_kvs(apify_client_async_patcher: ApifyC
     [
         pytest.param('start', 'actor', id='start'),
         pytest.param('call', 'actor', id='call'),
-        pytest.param('start_task', 'task', id='start task'),
-        pytest.param('call_task', 'task', id='call task'),
+        pytest.param('start_task', 'task', id='start-task'),
+        pytest.param('call_task', 'task', id='call-task'),
     ],
 )
 async def test_unnamed_run_is_recorded_under_its_run_id(
@@ -208,8 +208,8 @@ async def test_unnamed_runs_with_the_same_request_are_separate(
         pytest.param('FAILED', id='failed'),
         pytest.param('ABORTING', id='aborting'),
         pytest.param('ABORTED', id='aborted'),
-        pytest.param('TIMING-OUT', id='timing out'),
-        pytest.param('TIMED-OUT', id='timed out'),
+        pytest.param('TIMING-OUT', id='timing-out'),
+        pytest.param('TIMED-OUT', id='timed-out'),
     ],
 )
 async def test_named_start_returns_recorded_run_in_any_status(
@@ -387,7 +387,7 @@ async def test_named_call_streams_new_run_log_from_start(apify_client_async_patc
         pytest.param('SUCCEEDED', id='succeeded'),
         pytest.param('FAILED', id='failed'),
         pytest.param('ABORTED', id='aborted'),
-        pytest.param('TIMED-OUT', id='timed out'),
+        pytest.param('TIMED-OUT', id='timed-out'),
     ],
 )
 async def test_named_call_returns_finished_run_without_waiting(
@@ -439,7 +439,7 @@ async def test_named_call_redirects_the_rest_of_a_finished_run_log(
     ('status', 'finished_status'),
     [
         pytest.param('ABORTING', 'ABORTED', id='aborting'),
-        pytest.param('TIMING-OUT', 'TIMED-OUT', id='timing out'),
+        pytest.param('TIMING-OUT', 'TIMED-OUT', id='timing-out'),
     ],
 )
 async def test_named_call_waits_for_settling_run(
@@ -500,8 +500,8 @@ async def test_named_call_without_logger_only_waits(apify_client_async_patcher: 
 @pytest.mark.parametrize(
     'record',
     [
-        pytest.param({'runId': 'old-run'}, id='without status'),
-        pytest.param({'runId': 'old-run', 'status': 'RUNNING'}, id='without abortWithParent'),
+        pytest.param({'runId': 'old-run'}, id='without-status'),
+        pytest.param({'runId': 'old-run', 'status': 'RUNNING'}, id='without-abort-with-parent'),
     ],
 )
 async def test_init_rejects_malformed_registry(record: dict[str, Any]) -> None:
@@ -564,11 +564,11 @@ async def test_named_call_task_waits_for_reattached_run(apify_client_async_patch
 @pytest.mark.parametrize(
     ('last_redirected_log_at', 'since'),
     [
-        pytest.param(None, None, id='new run'),
+        pytest.param(None, None, id='new-run'),
         pytest.param(
             '2024-08-08T12:13:00.123Z',
             datetime(2024, 8, 8, 12, 13, 0, 124000, tzinfo=UTC),
-            id='reattached run with redirected log',
+            id='reattached-run-with-redirected-log',
         ),
     ],
 )
@@ -667,7 +667,7 @@ async def test_record_without_redirected_log_stores_no_timestamp(
     ('method', 'resource'),
     [
         pytest.param('call', 'actor', id='call'),
-        pytest.param('call_task', 'task', id='call task'),
+        pytest.param('call_task', 'task', id='call-task'),
     ],
 )
 async def test_concurrent_named_calls_redirect_the_run_log_once(
@@ -842,9 +842,9 @@ async def test_named_start_rejects_name_recorded_with_other_input(
 @pytest.mark.parametrize(
     ('recorded_options', 'call_options'),
     [
-        pytest.param({}, {'build': 'beta'}, id='option added'),
-        pytest.param({'build': 'latest'}, {'build': 'beta'}, id='option changed'),
-        pytest.param({'forcePermissionLevel': 'FULL_PERMISSIONS'}, {}, id='option removed'),
+        pytest.param({}, {'build': 'beta'}, id='option-added'),
+        pytest.param({'build': 'latest'}, {'build': 'beta'}, id='option-changed'),
+        pytest.param({'forcePermissionLevel': 'FULL_PERMISSIONS'}, {}, id='option-removed'),
     ],
 )
 async def test_named_start_rejects_name_recorded_with_other_options(
@@ -920,12 +920,12 @@ async def test_named_start_ignores_input_key_order(apify_client_async_patcher: A
                 },
             },
             '79f4451cdbbc9bce11e153be41fe35ab3b0e64d1a0122cf7fafe897b6dfbab63',
-            id='actor with input',
+            id='actor-with-input',
         ),
         pytest.param(
             {'actor_id': None, 'task_id': 'some-task', 'run_input': None},
             '141ee5857ab4cc98bc2cb9db49accebb94a84a44633abfc94a0ae2e80ad3c2cc',
-            id='task without input',
+            id='task-without-input',
         ),
     ],
 )
@@ -953,12 +953,12 @@ def test_checksum_hashes_canonical_json_of_the_request() -> None:
     ('run_input', 'canonical_input'),
     [
         pytest.param({'n': 0.0}, '{"n":0}', id='zero'),
-        pytest.param({'n': -0.5}, '{"n":-0.5}', id='negative fraction'),
-        pytest.param({'n': 0.001}, '{"n":0.001}', id='small fraction'),
-        pytest.param({'n': -12}, '{"n":-12}', id='negative integer'),
-        pytest.param({'on': False, 'off': None}, '{"off":null,"on":false}', id='false and null'),
+        pytest.param({'n': -0.5}, '{"n":-0.5}', id='negative-fraction'),
+        pytest.param({'n': 0.001}, '{"n":0.001}', id='small-fraction'),
+        pytest.param({'n': -12}, '{"n":-12}', id='negative-integer'),
+        pytest.param({'on': False, 'off': None}, '{"off":null,"on":false}', id='false-and-null'),
         pytest.param(
-            {'\ufb33': 1, '\U0001f600': 2}, '{"\U0001f600":2,"\ufb33":1}', id='keys sorted by UTF-16 code units'
+            {'\ufb33': 1, '\U0001f600': 2}, '{"\U0001f600":2,"\ufb33":1}', id='keys-sorted-by-utf-16-code-units'
         ),
     ],
 )
@@ -981,9 +981,9 @@ def test_checksum_accepts_an_empty_content_type() -> None:
 @pytest.mark.parametrize(
     ('first_input', 'second_input'),
     [
-        pytest.param({'count': 1}, {'count': 1.0}, id='integer and equal float'),
-        pytest.param({'a': 1, 'b': 2}, {'b': 2, 'a': 1}, id='key order'),
-        pytest.param({'price': Decimal('1.50')}, {'price': '1.50'}, id='value the client sends as a string'),
+        pytest.param({'count': 1}, {'count': 1.0}, id='integer-and-equal-float'),
+        pytest.param({'a': 1, 'b': 2}, {'b': 2, 'a': 1}, id='key-order'),
+        pytest.param({'price': Decimal('1.50')}, {'price': '1.50'}, id='value-sent-as-string'),
     ],
 )
 def test_checksum_is_equal_for_inputs_sent_as_the_same_json(first_input: Any, second_input: Any) -> None:
@@ -1015,9 +1015,9 @@ def test_checksum_ignores_json_content_type_and_empty_options() -> None:
         pytest.param('{"a": 1}', None, id='string'),
         pytest.param(b'{"a": 1}', None, id='bytes'),
         pytest.param(io.BytesIO(b'{"a": 1}'), None, id='stream'),
-        pytest.param(iter([b'{"a": ', b'1}']), None, id='iterator of chunks'),
-        pytest.param({'a': 1}, 'text/plain', id='other content type'),
-        pytest.param('{"a": 1', 'application/json', id='string with invalid JSON'),
+        pytest.param(iter([b'{"a": ', b'1}']), None, id='iterator-of-chunks'),
+        pytest.param({'a': 1}, 'text/plain', id='other-content-type'),
+        pytest.param('{"a": 1', 'application/json', id='string-with-invalid-json'),
     ],
 )
 def test_checksum_leaves_out_input_not_sent_as_json(
@@ -1267,8 +1267,8 @@ async def test_child_runs_keeps_client_of_name_after_failed_lookup(
     [
         pytest.param('start', id='start'),
         pytest.param('call', id='call'),
-        pytest.param('start_task', id='start task'),
-        pytest.param('call_task', id='call task'),
+        pytest.param('start_task', id='start-task'),
+        pytest.param('call_task', id='call-task'),
     ],
 )
 async def test_abort_with_parent_rejects_custom_token(
@@ -1632,8 +1632,8 @@ async def test_named_start_queued_behind_a_start_in_flight_returns_its_run_once_
     [
         pytest.param('start', 'actor', id='start'),
         pytest.param('call', 'actor', id='call'),
-        pytest.param('start_task', 'task', id='start task'),
-        pytest.param('call_task', 'task', id='call task'),
+        pytest.param('start_task', 'task', id='start-task'),
+        pytest.param('call_task', 'task', id='call-task'),
     ],
 )
 async def test_named_start_with_abort_with_parent_raises_once_aborting(
@@ -1733,8 +1733,8 @@ async def test_removing_all_aborting_listeners_keeps_aborting_child_runs(
     [
         pytest.param('start', id='start'),
         pytest.param('call', id='call'),
-        pytest.param('start_task', id='start task'),
-        pytest.param('call_task', id='call task'),
+        pytest.param('start_task', id='start-task'),
+        pytest.param('call_task', id='call-task'),
     ],
 )
 async def test_named_run_warns_experimental(
@@ -1771,8 +1771,8 @@ async def test_unnamed_start_does_not_warn_experimental(apify_client_async_patch
     [
         pytest.param('start', id='start'),
         pytest.param('call', id='call'),
-        pytest.param('start_task', id='start task'),
-        pytest.param('call_task', id='call task'),
+        pytest.param('start_task', id='start-task'),
+        pytest.param('call_task', id='call-task'),
     ],
 )
 async def test_implicit_run_name_warns_experimental(
@@ -1805,6 +1805,20 @@ async def test_child_runs_warns_experimental() -> None:
     assert [warning.filename for warning in warnings if issubclass(warning.category, UserWarning)] == [__file__]
 
 
+async def test_experimental_warning_is_emitted_once(apify_client_async_patcher: ApifyClientAsyncPatcher) -> None:
+    """Using several child run features, also from different lines, emits a single experimental warning."""
+    apify_client_async_patcher.patch('actor', 'start', return_value=make_run('new-run', 'READY'))
+
+    async with Actor:
+        with pytest.warns(UserWarning, match='experimental'):
+            await Actor.child_runs()
+
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', UserWarning)
+            await Actor.start('some-actor', run_name='scrape-eu')
+            await Actor.start('some-actor', run_name='scrape-us')
+
+
 async def test_aborting_event_before_the_registry_is_loaded_waits_for_it() -> None:
     """An abort of the child runs that starts before the registry is loaded aborts the recorded runs after the load."""
     client = Mock()
@@ -1827,8 +1841,8 @@ async def test_aborting_event_before_the_registry_is_loaded_waits_for_it() -> No
 @pytest.mark.parametrize(
     'stored',
     [
-        pytest.param([], id='empty list'),
-        pytest.param('', id='empty string'),
+        pytest.param([], id='empty-list'),
+        pytest.param('', id='empty-string'),
         pytest.param(0, id='zero'),
     ],
 )
@@ -1893,13 +1907,13 @@ async def test_tracking_off_starts_runs_without_recording_them(
     'run_name',
     [
         pytest.param('', id='empty'),
-        pytest.param('a' * 64, id='too long'),
+        pytest.param('a' * 64, id='too-long'),
         pytest.param('scrape.eu', id='dot'),
         pytest.param('scrape eu', id='space'),
         pytest.param('scrape/eu', id='slash'),
         pytest.param('scrape:eu', id='colon'),
-        pytest.param('scrape\n', id='trailing newline'),
-        pytest.param('scrape-\u00e9u', id='non-ASCII letter'),
+        pytest.param('scrape\n', id='trailing-newline'),
+        pytest.param('scrape-\u00e9u', id='non-ascii-letter'),
     ],
 )
 @pytest.mark.parametrize(
@@ -1907,8 +1921,8 @@ async def test_tracking_off_starts_runs_without_recording_them(
     [
         pytest.param('start', 'actor', id='start'),
         pytest.param('call', 'actor', id='call'),
-        pytest.param('start_task', 'task', id='start task'),
-        pytest.param('call_task', 'task', id='call task'),
+        pytest.param('start_task', 'task', id='start-task'),
+        pytest.param('call_task', 'task', id='call-task'),
     ],
 )
 async def test_invalid_run_name_is_rejected(
@@ -1927,9 +1941,9 @@ async def test_invalid_run_name_is_rejected(
 @pytest.mark.parametrize(
     'run_name',
     [
-        pytest.param('a', id='one character'),
-        pytest.param('a' * 63, id='63 characters'),
-        pytest.param('Scrape_EU-2', id='letters digits hyphen underscore'),
+        pytest.param('a', id='one-character'),
+        pytest.param('a' * 63, id='63-characters'),
+        pytest.param('Scrape_EU-2', id='letters-digits-hyphen-underscore'),
     ],
 )
 async def test_valid_run_name_is_accepted(apify_client_async_patcher: ApifyClientAsyncPatcher, run_name: str) -> None:
@@ -1946,8 +1960,8 @@ async def test_valid_run_name_is_accepted(apify_client_async_patcher: ApifyClien
 @pytest.mark.parametrize(
     'kwargs',
     [
-        pytest.param({'run_name': 'scrape-eu'}, id='run name'),
-        pytest.param({'run_name': 'scrape-eu', 'abort_with_parent': True}, id='abort with parent'),
+        pytest.param({'run_name': 'scrape-eu'}, id='run-name'),
+        pytest.param({'run_name': 'scrape-eu', 'abort_with_parent': True}, id='abort-with-parent'),
     ],
 )
 async def test_tracking_off_rejects_child_run_options(
@@ -1973,8 +1987,8 @@ async def test_tracking_off_child_runs_raises() -> None:
 @pytest.mark.parametrize(
     ('disable_warning', 'expected_warnings'),
     [
-        pytest.param(False, 1, id='warning on'),
-        pytest.param(True, 0, id='warning muted'),
+        pytest.param(False, 1, id='warning-on'),
+        pytest.param(True, 0, id='warning-muted'),
     ],
 )
 async def test_excessive_child_runs_warning(
@@ -2068,9 +2082,9 @@ async def test_implicit_run_name_returns_run_of_identical_call(
 @pytest.mark.parametrize(
     'second_call',
     [
-        pytest.param({'run_input': {'q': 2}}, id='different input'),
-        pytest.param({'run_input': {'q': 1}, 'build': 'beta'}, id='different build'),
-        pytest.param({'run_input': {'q': 1}, 'run_name': 'second'}, id='explicit run name'),
+        pytest.param({'run_input': {'q': 2}}, id='different-input'),
+        pytest.param({'run_input': {'q': 1}, 'build': 'beta'}, id='different-build'),
+        pytest.param({'run_input': {'q': 1}, 'run_name': 'second'}, id='explicit-run-name'),
     ],
 )
 async def test_implicit_run_name_starts_new_run_for_different_call(
@@ -2092,7 +2106,7 @@ async def test_implicit_run_name_starts_new_run_for_different_call(
     ('run_input', 'content_type'),
     [
         pytest.param('plain text', None, id='string'),
-        pytest.param({'q': 1}, 'text/plain', id='other content type'),
+        pytest.param({'q': 1}, 'text/plain', id='other-content-type'),
     ],
 )
 async def test_implicit_run_name_rejects_input_not_sent_as_json(
@@ -2191,7 +2205,7 @@ async def test_unnamed_run_with_abort_with_parent_is_aborted_on_aborting(
     [
         pytest.param('exit', id='exit'),
         pytest.param('fail', id='fail'),
-        pytest.param('exit with non-zero code', id='exit with non-zero code'),
+        pytest.param('exit with non-zero code', id='exit-with-non-zero-code'),
         pytest.param('exception', id='exception'),
     ],
 )
@@ -2378,8 +2392,8 @@ async def test_aborting_and_exit_share_one_wait_for_slow_child_run_abort(
 @pytest.mark.parametrize(
     ('call_value', 'recorded_value'),
     [
-        pytest.param(None, True, id='none keeps'),
-        pytest.param(False, False, id='false replaces'),
+        pytest.param(None, True, id='none-keeps'),
+        pytest.param(False, False, id='false-replaces'),
     ],
 )
 async def test_named_call_abort_with_parent_none_keeps_recorded_value(
@@ -2901,8 +2915,8 @@ async def test_concurrency_limit_does_not_hold_back_a_recorded_named_run(
 @pytest.mark.parametrize(
     ('fetched_status', 'expected_order'),
     [
-        pytest.param('SUCCEEDED', ['new'], id='recorded run finished'),
-        pytest.param(None, ['new'], id='recorded run missing'),
+        pytest.param('SUCCEEDED', ['new'], id='recorded-run-finished'),
+        pytest.param(None, ['new'], id='recorded-run-missing'),
     ],
 )
 async def test_concurrency_limit_fetches_runs_recorded_by_earlier_process(
@@ -3216,7 +3230,7 @@ def make_resource_limit_error(error_type: str = 'actor-memory-limit-exceeded') -
     ('method', 'resource'),
     [
         pytest.param('start', 'actor', id='start'),
-        pytest.param('start_task', 'task', id='start task'),
+        pytest.param('start_task', 'task', id='start-task'),
     ],
 )
 async def test_untracked_start_retries_with_the_time_left_at_each_attempt(
@@ -3242,16 +3256,16 @@ async def test_untracked_start_retries_with_the_time_left_at_each_attempt(
     ('method', 'resource', 'run_name'),
     [
         pytest.param('start', 'actor', None, id='start'),
-        pytest.param('call', 'actor', 'scrape-eu', id='named call'),
-        pytest.param('start_task', 'task', 'scrape-eu', id='named start task'),
-        pytest.param('call_task', 'task', None, id='call task'),
+        pytest.param('call', 'actor', 'scrape-eu', id='named-call'),
+        pytest.param('start_task', 'task', 'scrape-eu', id='named-start-task'),
+        pytest.param('call_task', 'task', None, id='call-task'),
     ],
 )
 @pytest.mark.parametrize(
     'error_type',
     [
-        pytest.param('actor-memory-limit-exceeded', id='memory limit'),
-        pytest.param('concurrent-runs-limit-exceeded', id='concurrent runs limit'),
+        pytest.param('actor-memory-limit-exceeded', id='memory-limit'),
+        pytest.param('concurrent-runs-limit-exceeded', id='concurrent-runs-limit'),
     ],
 )
 async def test_tracked_start_retries_while_the_account_lacks_resources(
@@ -3285,7 +3299,7 @@ async def test_tracked_start_retries_while_the_account_lacks_resources(
 @pytest.mark.parametrize(
     ('run_input', 'expected_bodies'),
     [
-        pytest.param(io.BytesIO(b'{"a": 1}'), [b'{"a": 1}', b'{"a": 1}'], id='seekable stream'),
+        pytest.param(io.BytesIO(b'{"a": 1}'), [b'{"a": 1}', b'{"a": 1}'], id='seekable-stream'),
         pytest.param(iter([b'{"a": 1}']), [b'{"a": 1}'], id='generator'),
     ],
 )
@@ -3312,9 +3326,9 @@ async def test_tracked_start_sends_the_whole_streamed_input_at_every_attempt(
 @pytest.mark.parametrize(
     ('wait_for_resources', 'error'),
     [
-        pytest.param(False, make_resource_limit_error(), id='resources not waited for'),
-        pytest.param(True, RuntimeError('other error'), id='other error'),
-        pytest.param(True, make_resource_limit_error('actor-not-found'), id='other API error'),
+        pytest.param(False, make_resource_limit_error(), id='resources-not-waited-for'),
+        pytest.param(True, RuntimeError('other error'), id='other-error'),
+        pytest.param(True, make_resource_limit_error('actor-not-found'), id='other-api-error'),
     ],
 )
 async def test_tracked_start_does_not_retry_other_failures(

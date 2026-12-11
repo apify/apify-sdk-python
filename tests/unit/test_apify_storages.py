@@ -26,9 +26,9 @@ EXAMPLE_BYTES_INPUT = b'High quality bytes'
 @pytest.mark.parametrize(
     ('storage', '_storage_client'),
     [
-        (Dataset, ApifyDatasetClient),
-        (KeyValueStore, ApifyKeyValueStoreClient),
-        (RequestQueue, ApifyRequestQueueClient),
+        pytest.param(Dataset, ApifyDatasetClient, id='dataset'),
+        pytest.param(KeyValueStore, ApifyKeyValueStoreClient, id='key-value-store'),
+        pytest.param(RequestQueue, ApifyRequestQueueClient, id='request-queue'),
     ],
 )
 async def test_get_additional_cache_key(
@@ -101,7 +101,7 @@ async def test_first_filesystem_storage_client_wins() -> None:
     assert type(kvs_4._client) is FileSystemKeyValueStoreClient
 
 
-@pytest.fixture(params=['INPUT', 'FOO'])
+@pytest.fixture(params=[pytest.param('INPUT', id='default-input-key'), pytest.param('FOO', id='custom-input-key')])
 def input_test_configuration(tmp_path: Path, request: pytest.FixtureRequest) -> Configuration:
     configuration = Configuration()
     configuration.input_key = request.param
@@ -149,7 +149,7 @@ async def test_txt_input_missing_metadata(input_test_configuration: Configuratio
     assert last_modified == input_file.stat().st_mtime, 'File was modified or recreated.'
 
 
-@pytest.mark.parametrize('suffix', [('.json'), ('')])
+@pytest.mark.parametrize('suffix', [pytest.param('.json', id='json-suffix'), pytest.param('', id='no-suffix')])
 async def test_json_input_missing_metadata(input_test_configuration: Configuration, suffix: str) -> None:
     """Test that files with missing metadata can be used, and metadata is recreated."""
 
@@ -170,7 +170,14 @@ async def test_json_input_missing_metadata(input_test_configuration: Configurati
     assert last_modified == input_file.stat().st_mtime, 'File was modified or recreated.'
 
 
-@pytest.mark.parametrize('suffix', [('.bin'), (''), ('.whatever')])
+@pytest.mark.parametrize(
+    'suffix',
+    [
+        pytest.param('.bin', id='bin-suffix'),
+        pytest.param('', id='no-suffix'),
+        pytest.param('.whatever', id='unknown-suffix'),
+    ],
+)
 async def test_bytes_input_missing_metadata(input_test_configuration: Configuration, suffix: str) -> None:
     """Test that files with missing metadata can be used, and metadata is recreated."""
 

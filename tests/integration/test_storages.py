@@ -14,7 +14,11 @@ from apify.storage_clients._apify._alias_resolving import AliasResolver
 
 @pytest.mark.parametrize(
     'storage_type',
-    [Dataset, KeyValueStore, RequestQueue],
+    [
+        pytest.param(Dataset, id='dataset'),
+        pytest.param(KeyValueStore, id='key-value-store'),
+        pytest.param(RequestQueue, id='request-queue'),
+    ],
 )
 async def test_alias_concurrent_creation_local(
     storage_type: Dataset | KeyValueStore | RequestQueue, apify_token: str
@@ -39,7 +43,11 @@ async def test_alias_concurrent_creation_local(
 
 @pytest.mark.parametrize(
     'storage_type',
-    [Dataset, KeyValueStore, RequestQueue],
+    [
+        pytest.param(Dataset, id='dataset'),
+        pytest.param(KeyValueStore, id='key-value-store'),
+        pytest.param(RequestQueue, id='request-queue'),
+    ],
 )
 async def test_unnamed_default_without_config(
     storage_type: Dataset | KeyValueStore | RequestQueue, apify_token: str
@@ -62,7 +70,11 @@ async def test_unnamed_default_without_config(
 
 @pytest.mark.parametrize(
     'storage_type',
-    [Dataset, KeyValueStore, RequestQueue],
+    [
+        pytest.param(Dataset, id='dataset'),
+        pytest.param(KeyValueStore, id='key-value-store'),
+        pytest.param(RequestQueue, id='request-queue'),
+    ],
 )
 async def test_aliases_not_stored_on_platform_when_local(
     storage_type: Dataset | KeyValueStore | RequestQueue, apify_token: str

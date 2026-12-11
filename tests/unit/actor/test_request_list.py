@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     argvalues=[
         pytest.param(
             method,
-            id=str(method),
+            id=method.lower(),
         )
         for method in get_args(HttpMethod)
     ],
@@ -39,13 +39,13 @@ if TYPE_CHECKING:
                 'userData': {'some key': 'some value'},
                 'headers': {'h1': 'v1', 'h2': 'v2'},
             },
-            id='all_options',
+            id='all-options',
         ),
         pytest.param(
             {
                 'userData': {'depth': 1, 'isStartUrl': True, 'nested': {'key': 'value'}},
             },
-            id='non_string_user_data',
+            id='non-string-user-data',
         ),
     ],
 )
@@ -238,9 +238,9 @@ async def test_request_list_open_from_url_non_utf8_body(httpserver: HTTPServer) 
 @pytest.mark.parametrize(
     'url',
     [
-        pytest.param('HTTPS://example.com/b', id='uppercase scheme'),
-        pytest.param('https://EXAMPLE.COM/a', id='uppercase host'),
-        pytest.param('https://example.Com/c', id='mixed-case TLD'),
+        pytest.param('HTTPS://example.com/b', id='uppercase-scheme'),
+        pytest.param('https://EXAMPLE.COM/a', id='uppercase-host'),
+        pytest.param('https://example.Com/c', id='mixed-case-tld'),
     ],
 )
 async def test_request_list_open_from_url_case_insensitive(httpserver: HTTPServer, url: str) -> None:
@@ -267,19 +267,19 @@ async def test_request_list_open_name() -> None:
 @pytest.mark.parametrize(
     argnames='true_positive',
     argvalues=[
-        pytest.param('http://www.something.com', id='standard_http_with_www'),
-        pytest.param('https://www.something.net', id='standard_https_with_www'),
-        pytest.param('http://nowww.cz', id='http_no_www'),
-        pytest.param('https://with-hyphen.com', id='https_with_hyphen'),
-        pytest.param('http://number1.com', id='http_with_number_in_domain'),
-        pytest.param('http://www.number.123.abc', id='http_with_subdomains_and_numbers'),
-        pytest.param('http://many.dots.com', id='http_with_multiple_subdomains'),
-        pytest.param('http://a.com', id='http_short_domain'),
-        pytest.param('http://www.something.com/somethignelse', id='http_with_path_no_extension'),
-        pytest.param('http://www.something.com/somethignelse.txt', id='http_with_path_and_extension'),
-        pytest.param('http://non-english-chars-áíéåü.com', id='http_with_non_english_chars'),
-        pytest.param('http://www.port.com:1234', id='http_with_port'),
-        pytest.param('http://username:password@something.else.com', id='http_with_authentication'),
+        pytest.param('http://www.something.com', id='standard-http-with-www'),
+        pytest.param('https://www.something.net', id='standard-https-with-www'),
+        pytest.param('http://nowww.cz', id='http-no-www'),
+        pytest.param('https://with-hyphen.com', id='https-with-hyphen'),
+        pytest.param('http://number1.com', id='http-with-number-in-domain'),
+        pytest.param('http://www.number.123.abc', id='http-with-subdomains-and-numbers'),
+        pytest.param('http://many.dots.com', id='http-with-multiple-subdomains'),
+        pytest.param('http://a.com', id='http-short-domain'),
+        pytest.param('http://www.something.com/somethignelse', id='http-with-path-no-extension'),
+        pytest.param('http://www.something.com/somethignelse.txt', id='http-with-path-and-extension'),
+        pytest.param('http://non-english-chars-áíéåü.com', id='http-with-non-english-chars'),
+        pytest.param('http://www.port.com:1234', id='http-with-port'),
+        pytest.param('http://username:password@something.else.com', id='http-with-authentication'),
     ],
 )
 def test_url_no_commas_regex_true_positives(true_positive: str) -> None:
@@ -292,12 +292,12 @@ def test_url_no_commas_regex_true_positives(true_positive: str) -> None:
 @pytest.mark.parametrize(
     argnames='false_positive',
     argvalues=[
-        pytest.param('http://www.a', id='invalid_domain_single_level'),
-        pytest.param('http://a', id='invalid_domain_no_tld'),
-        pytest.param('http://a.a', id='invalid_domain_short_tld'),
-        pytest.param('http://123.456', id='invalid_numeric_domain'),
-        pytest.param('www.something.com', id='missing_protocol'),
-        pytest.param('http:www.something.com', id='missing_slashes'),
+        pytest.param('http://www.a', id='invalid-domain-single-level'),
+        pytest.param('http://a', id='invalid-domain-no-tld'),
+        pytest.param('http://a.a', id='invalid-domain-short-tld'),
+        pytest.param('http://123.456', id='invalid-numeric-domain'),
+        pytest.param('www.something.com', id='missing-protocol'),
+        pytest.param('http:www.something.com', id='missing-slashes'),
     ],
 )
 def test_url_no_commas_regex_false_positives(false_positive: str) -> None:
