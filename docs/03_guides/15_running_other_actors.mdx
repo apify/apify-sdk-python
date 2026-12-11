@@ -1,0 +1,117 @@
+---
+id: running-other-actors
+title: Running other Actors from your Actor
+description: Build an Actor that splits its work across runs of other Actors and survives migrations, aborts, and account limits.
+---
+
+import CodeBlock from '@theme/CodeBlock';
+import ApiLink from '@theme/ApiLink';
+
+import OrchestratorExample from '!!raw-loader!./code/15_orchestrator.py';
+
+In this guide, you'll build an Actor that runs other Actors. It splits a crawl of several websites into one run of [Website Content Crawler](https://apify.com/apify/website-content-crawler) per website, waits for the runs, and collects their results into its own dataset.
+
+## Introduction
+
+Thousands of Actors in [Apify Store](https://apify.com/store) already solve common tasks, such as crawling websites, scraping search results, or calling APIs. Your Actor can run them, and you don't have to write the same code again. Splitting the work into several runs has other benefits too:
+
+- Each run gets its own memory and CPU, so the work runs in parallel beyond the limits of one container.
+- A run that fails affects only its own part of the work.
+- You can combine Actors written in different languages or with different tools.
+
+The Actor that starts the runs is the parent, and the runs it starts are its child runs. The parent runs on the Apify platform, which can stop its process and start it again at any time:
+
+- A [migration](https://docs.apify.com/platform/actors/development/builds-and-runs/state-persistence) moves the run to another server.
+- A reboot or a resurrection starts the run again.
+
+Each time, the parent code runs from the beginning. If the parent doesn't handle the restart, it starts its child runs a second time, and you pay for both copies. The parent can also be aborted while its child runs work, and they keep running with nothing waiting for their results. The [child runs](../concepts/child-runs) features of the SDK handle these cases. This guide shows how to use them.
+
+:::caution Experimental
+
+The child run features in this guide are experimental. Their behavior and interface may change in future versions.
+
+:::
+
+## Before you start
+
+The parent Actor runs other Actors through the Apify API, so it needs an Apify API token. On the Apify platform, the token is set for you. To run the parent locally:
+
+1. Log in with the [Apify CLI](https://docs.apify.com/cli):
+
+    ```bash
+    apify login
+    ```
+
+2. Run the parent with the CLI, which passes your token to it:
+
+    ```bash
+    apify run
+    ```
+
+The child runs always run on the Apify platform, and they're billed to your account like any other run.
+
+## The parent Actor
+
+The parent reads a list of start URLs from its input. Its input could look like this:
+
+```json
+{
+    "startUrls": [
+        { "url": "https://docs.apify.com/platform" },
+        { "url": "https://docs.apify.com/academy" },
+        { "url": "https://crawlee.dev/python/docs" }
+    ]
+}
+```
+
+For each start URL, the parent calls Website Content Crawler and copies the crawled pages into its own dataset:
+
+<CodeBlock className="language-python">
+    {OrchestratorExample}
+</CodeBlock>
+
+The rest of this guide goes through the code, one problem at a time.
+
+## Starting and waiting for child runs
+
+<ApiLink to="class/Actor#call">`Actor.call`</ApiLink> starts a run and waits until it finishes. The `crawl` function runs one call for each start URL, and `asyncio.gather` runs all of them at once. The parent passes `logger=None`, so the logs of the child runs aren't copied into its own log. With several child runs at once, their log lines would mix.
+
+To start a run without waiting for it, use <ApiLink to="class/Actor#start">`Actor.start`</ApiLink>. To run a [saved task](https://docs.apify.com/platform/actors/tasks) of an Actor, use <ApiLink to="class/Actor#call_task">`Actor.call_task`</ApiLink> or <ApiLink to="class/Actor#start_task">`Actor.start_task`</ApiLink>. For the basics of these methods, see [Interacting with other Actors](../concepts/interacting-with-other-actors).
+
+## Surviving migrations
+
+Each call has a `run_name`. With a run name, a call in a later process of the parent returns the run that an earlier process started, instead of starting a new one. After a migration, the parent runs `crawl` again for each start URL, and each call waits for the run that's already crawling. A run that has already finished is returned right away. For details, see [Naming child runs](../concepts/child-runs#naming-child-runs).
+
+The run name must be the same in every process, so build it from the input only, such as the index of the start URL. A value that changes between processes, such as the current time or a random number, gives the call a new name and starts a new run. For the same reason, keep the input of the child run the same in every process. A named call with a different input than the recorded run raises a `ValueError`.
+
+The parent has state of its own to protect too. After a migration, it would copy the results of the finished crawls into its dataset a second time. To avoid that, it records the copied crawls with <ApiLink to="class/Actor#use_state">`Actor.use_state`</ApiLink> and skips them in the next process. For details, see [Actor events and state persistence](../concepts/actor-events).
+
+## Aborting child runs with the parent
+
+Each call has `abort_with_parent=True`. When someone aborts the parent, or the parent exits before a child run finishes, the SDK gracefully aborts the child run. Without this option, the child runs would keep running after the parent is gone.
+
+The abort happens on every exit of the parent, including a successful one. The parent in this guide waits for all its child runs before it exits, so a successful exit doesn't abort anything.
+
+Only a graceful abort or an exit through the SDK gives the SDK time to abort the child runs. A hard abort, a timeout, or a crash of the parent leaves them running. For details, see [Aborting child runs with the parent](../concepts/child-runs#aborting-child-runs-with-the-parent).
+
+## Limiting concurrent child runs
+
+The parent starts a child run for each start URL. With a long list, it would start dozens of runs at once and could hit the memory limit or the concurrent run limit of your account. The parent passes `max_concurrent_child_runs` to `Actor`, so at most three child runs are active at once. The other calls wait until a run finishes. The limit also counts the child runs started before a migration.
+
+If other Actors use the resources of your account at the same time, pass `wait_for_resources=True` to `Actor.call` too. The SDK then retries the start every 10 seconds while the platform rejects it for the limits of your account. For details, see [Limiting concurrent child runs](../concepts/child-runs#limiting-concurrent-child-runs).
+
+## Handling failed child runs
+
+`Actor.call` returns the run in its final status, and the parent checks it. A crawl that didn't succeed is logged and skipped, and the other crawls go on.
+
+A named run that failed stays failed. After a migration, the same call returns the same `FAILED` run, and doesn't start the crawl again. To retry a failed crawl, call it again with a different run name, for example `f'crawl-{index}-retry-1'`.
+
+Don't let the parent fail on a failed child run if it uses `restart_on_error`. After the restart, the same call returns the same failed run, so the parent would fail again in a loop.
+
+## Listing child runs
+
+To check on the child runs, for example to report their progress, call <ApiLink to="class/Actor#child_runs">`Actor.child_runs`</ApiLink>. It returns a run client for each child run, including the runs started before a migration. For details, see [Listing child runs](../concepts/child-runs#listing-child-runs).
+
+## Conclusion
+
+In this guide, you built an Actor that runs other Actors and collects their results. Named calls keep it from starting the same run twice after a migration. `abort_with_parent` stops the child runs together with the parent, and `max_concurrent_child_runs` keeps the number of active runs within the limits of your account. For the full description of these features, see [Actor child runs](../concepts/child-runs). If you have questions or need help, reach out on our [GitHub](https://github.com/apify/apify-sdk-python) or join our [Discord community](https://discord.com/invite/jyEM2PRvMU).
