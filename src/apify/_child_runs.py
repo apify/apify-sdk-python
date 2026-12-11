@@ -6,7 +6,7 @@ import hashlib
 import json
 import math
 import re
-from datetime import timedelta
+from datetime import datetime, timedelta
 from logging import getLogger
 from typing import TYPE_CHECKING, Any, Literal
 from weakref import WeakValueDictionary
@@ -166,12 +166,19 @@ class ChildRunRecord(BaseModel):
     checksum: str | None = None
     """SHA-256 of the request a run with an explicit or implicit run name was started with, `None` for any other run."""
 
+    last_redirected_log_at: datetime | None = None
+    """Timestamp of the last message of the run's log that this Actor run redirected to its own log, `None` if it
+    redirected none."""
+
     @model_serializer(mode='wrap')
     def _serialize(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        # Only a missing checksum is left out. Unknown fields are kept as they are, also when they are null.
+        # Only the missing known optional fields are left out. Unknown fields are kept as they are, also when they
+        # are null. The registry is stored under the camelCase names it shares with the other SDKs.
         data = handler(self)
         if self.checksum is None:
             del data['checksum']
+        if self.last_redirected_log_at is None:
+            data.pop('lastRedirectedLogAt', None)
         return data
 
 
@@ -502,7 +509,7 @@ class ChildRunRegistry:
         start_run: Callable[[], Awaitable[Run]],
         abort_with_parent: bool | None = None,
         wait_for_resources: bool | timedelta = False,
-    ) -> tuple[Run, bool]:
+    ) -> Run:
         """Return the run recorded under `key`, or start one when there is none.
 
         A recorded run is returned in whatever status it is in. Only a recorded run that the API no longer knows is
@@ -521,7 +528,7 @@ class ChildRunRegistry:
                 long after the first rejection and raises the last error.
 
         Returns:
-            The run, and whether it was newly started.
+            The run.
 
         Raises:
             ValueError: If the run recorded under `key` was started with a different request.
@@ -564,7 +571,7 @@ class ChildRunRegistry:
                     if updated_record != current_record:
                         await self._store(key, updated_record)
                     self._clients[key] = client
-                    return run, False
+                    return run
 
                 logger.warning(
                     'Child run "%s" no longer exists, starting a new run in its place',
@@ -590,7 +597,7 @@ class ChildRunRegistry:
                 wait_for_resources=wait_for_resources,
             )
             self._clients[key] = client
-            return run, True
+            return run
 
     async def start(
         self,
@@ -730,6 +737,34 @@ class ChildRunRegistry:
         if record.status == run.status:
             return
         await self._store(key, record.model_copy(update={'status': run.status}))
+
+    def last_redirected_log_at(self, key: str, run_id: str) -> datetime | None:
+        """Return the timestamp of the last log message redirected from the run recorded under `key`.
+
+        Args:
+            key: Key of the child run.
+            run_id: ID of the run. `None` is returned unless it is the run under `key`.
+        """
+        record = self._get_records().get(key)
+        if record is None or record.run_id != run_id:
+            return None
+        return record.last_redirected_log_at
+
+    async def record_redirected_log(self, key: str, run_id: str, redirected_at: datetime | None) -> None:
+        """Record the timestamp of the last log message redirected from the run recorded under `key`.
+
+        Args:
+            key: Key of the child run.
+            run_id: ID of the run. Nothing is recorded unless it is the run under `key`.
+            redirected_at: Timestamp of the last redirected message. Nothing is recorded for `None`, or for a
+                timestamp that is not later than the recorded one.
+        """
+        record = self._get_records().get(key)
+        if record is None or record.run_id != run_id or redirected_at is None:
+            return
+        if record.last_redirected_log_at is not None and redirected_at <= record.last_redirected_log_at:
+            return
+        await self._store(key, record.model_copy(update={'last_redirected_log_at': redirected_at}))
 
     async def abort_runs_with_parent(self, client: ApifyClientAsync) -> None:
         """Abort every run marked `abort_with_parent`, and refuse to start any more of them.

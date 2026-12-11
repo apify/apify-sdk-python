@@ -78,7 +78,7 @@ def run_waiting(apify_client_async_patcher: ApifyClientAsyncPatcher, fake_actor_
     """
     mocks = SimpleNamespace(
         finished_run=fake_actor_run.model_copy(update={'status': 'SUCCEEDED'}),
-        get_streamed_log=Mock(return_value=MagicMock()),
+        get_streamed_log=Mock(return_value=MagicMock(last_redirected_at=None)),
         get_status_message_watcher=Mock(return_value=MagicMock()),
     )
     apify_client_async_patcher.patch('run', 'wait_for_finish', return_value=mocks.finished_run)

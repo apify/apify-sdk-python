@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import itertools
+import logging
 from datetime import timedelta
 from typing import TYPE_CHECKING
 
@@ -11,8 +12,11 @@ from apify_client.errors import ApifyApiError
 from .._utils import generate_unique_resource_name, poll_until_condition
 from apify import Actor
 from apify._child_runs import CHILD_RUNS_KEY, TERMINAL_RUN_STATUSES
+from apify._consts import ApifyEnvVars
 
 if TYPE_CHECKING:
+    import pytest
+
     from apify_client import ApifyClientAsync
 
     from .conftest import MakeActorFunction, RunActorFunction
@@ -817,3 +821,48 @@ async def test_child_run_client_iterates_dataset_items_while_child_runs(
         assert run_result.status == 'SUCCEEDED'
     finally:
         await abort_run_and_child_runs(apify_client_async, run_result.id)
+
+
+async def test_child_run_log_redirect_continues_in_the_next_parent_process(
+    make_actor: MakeActorFunction,
+    apify_client_async: ApifyClientAsync,
+    apify_token: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A parent that reattaches to its child run redirects each of its log lines once, also the ones it missed.
+
+    The parent runs in the test process, and leaving and entering the `Actor` again stands for its next process.
+    """
+
+    async def main() -> None:
+        async with Actor:
+            for number in range(5):
+                Actor.log.info(f'Line {number}')
+                await asyncio.sleep(1)
+
+    child_actor = await make_actor(label='child-run-log-reattach', main_func=main)
+    child_actor_id = child_actor.resource_id
+    assert child_actor_id is not None
+    monkeypatch.setenv(ApifyEnvVars.TOKEN, apify_token)
+    redirect_logger = logging.getLogger('child-run-log')
+    caplog.set_level(logging.DEBUG, logger=redirect_logger.name)
+
+    def get_redirected_lines() -> list[str]:
+        messages = [record.getMessage() for record in caplog.records if record.name == redirect_logger.name]
+        # The logger also gets the status messages of the child run.
+        return [message for message in messages if not message.startswith('Status: ')]
+
+    # Leaving the `Actor` exits the process by default, which would end the test.
+    async with Actor(exit_process=False):
+        # The call returns while the child run still logs.
+        await Actor.call(child_actor_id, run_name='child', logger=redirect_logger, wait=timedelta(seconds=5))
+    line_count_before_reattach = len(get_redirected_lines())
+
+    async with Actor(exit_process=False):
+        run = await Actor.call(child_actor_id, run_name='child', logger=redirect_logger)
+
+    child_log = await apify_client_async.run(run.id).log().get(raw=True) or ''
+    child_lines = child_log.splitlines()
+    assert get_redirected_lines() == child_lines
+    assert 0 < line_count_before_reattach < len(child_lines)
