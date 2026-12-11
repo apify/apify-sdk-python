@@ -134,7 +134,7 @@ async def test_child_run_log_redirect_continues_after_resurrection(
     make_actor: MakeActorFunction,
     apify_client_async: ApifyClientAsync,
 ) -> None:
-    """A resurrected parent redirects each log line of its child run exactly once, also the ones it was not up for."""
+    """A resurrected parent redirects each child log line exactly once, also the ones logged while it was down."""
     line_count = 10
 
     async def main() -> None:

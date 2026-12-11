@@ -94,9 +94,6 @@ if TYPE_CHECKING:
 
 MainReturnType = TypeVar('MainReturnType')
 
-_FINISHED_RUN_LOG_TIMEOUT = timedelta(seconds=30)
-"""How long the redirect of the log of an already finished child run takes at most."""
-
 _ensure_context = ensure_context('_active')
 
 
@@ -232,7 +229,7 @@ class _ActorType:
             default_client=lambda: self.apify_client,
         )
 
-        self._runs_with_redirected_log: set[str | None] = set()
+        self._runs_with_redirected_log: set[str] = set()
         """IDs of the runs whose log a call of this Actor redirects right now."""
 
         self._internal_listeners = ExitStack()
@@ -1286,7 +1283,7 @@ class _ActorType:
 
         actor_client = client.actor(actor_id)
         sent_input, wait_for_resources = resendable_run_input(run_input, wait_for_resources=wait_for_resources)
-        run, _, _ = await self._start_child_run(
+        run, _ = await self._start_child_run(
             run_name=run_name,
             client=client,
             timeout=timeout,
@@ -1464,8 +1461,7 @@ class _ActorType:
                 will redirect logs to the provided logger. The timestamp of the last redirected log message is recorded
                 with the run in the child run registry, and a later call that returns the recorded run, e.g. after
                 a migration, continues the redirect 1 ms after it. A recorded run whose log was not redirected yet gets
-                its whole log redirected. That also holds for a recorded run that is already finished, unless its log
-                was redirected up to its end.
+                its whole log redirected. A recorded run that is already finished gets the rest of its log redirected.
             run_name: Optional name of the child run, unique within this Actor run. Every child run is recorded in the
                 child run registry, and a later call with the same name returns the run recorded under it, also after a
                 migration, reboot or resurrection of this Actor. The recorded run is returned in whatever status it is
@@ -1512,7 +1508,7 @@ class _ActorType:
 
         actor_client = client.actor(actor_id)
         sent_input, wait_for_resources = resendable_run_input(run_input, wait_for_resources=wait_for_resources)
-        started_run, key, _ = await self._start_child_run(
+        started_run, key = await self._start_child_run(
             run_name=run_name,
             client=client,
             timeout=timeout,
@@ -1584,15 +1580,14 @@ class _ActorType:
         options: dict[str, Any],
         abort_with_parent: bool | None,
         wait_for_resources: bool | timedelta,
-    ) -> tuple[Run, str | None, bool]:
+    ) -> tuple[Run, str | None]:
         """Start a child run and record it, or return the run recorded under its explicit or implicit run name.
 
         With `Configuration.auto_memoize_child_runs`, a call without a `run_name` uses the checksum of its request as
         an implicit run name.
 
         Returns:
-            The run, its key in the child run registry (`None` with child run tracking off), and whether it was newly
-            started.
+            The run, and its key in the child run registry (`None` with child run tracking off).
         """
         # An invalid timeout raises before any lookup, also for a call that returns a recorded run.
         self._check_run_timeout(timeout)
@@ -1604,7 +1599,7 @@ class _ActorType:
 
         if not self._child_run_registry.is_enabled:
             run = await start_untracked_run(start_run_now, wait_for_resources=wait_for_resources)
-            return run, None, True
+            return run, None
 
         is_implicit = run_name is None and self.configuration.auto_memoize_child_runs
         if run_name is None and not is_implicit:
@@ -1614,7 +1609,7 @@ class _ActorType:
                 abort_with_parent=bool(abort_with_parent),
                 wait_for_resources=wait_for_resources,
             )
-            return run, key, True
+            return run, key
 
         checksum = checksum_request(
             actor_id=actor_id,
@@ -1626,7 +1621,7 @@ class _ActorType:
             require_json_input=is_implicit,
         )
         key = implicit_key(checksum) if run_name is None else name_key(run_name)
-        run, is_new = await self._child_run_registry.find_or_start(
+        run, _ = await self._child_run_registry.find_or_start(
             key,
             checksum=checksum,
             client=client,
@@ -1634,7 +1629,7 @@ class _ActorType:
             abort_with_parent=abort_with_parent,
             wait_for_resources=wait_for_resources,
         )
-        return run, key, is_new
+        return run, key
 
     async def _abort_child_runs(self) -> None:
         await self._child_run_registry.abort_runs_with_parent(self.apify_client)
@@ -1650,7 +1645,7 @@ class _ActorType:
     ) -> Run | None:
         if run.status in TERMINAL_RUN_STATUSES:
             if key is not None:
-                await self._redirect_finished_run_log(key, run_client, run, logger=logger)
+                await self._redirect_finished_run_log(key, run_client, logger=logger)
             return run
 
         finished_run = await self._wait_for_run(key, run_client, wait=wait, logger=logger)
@@ -1677,7 +1672,6 @@ class _ActorType:
         self,
         key: str,
         run_client: RunClientAsync,
-        run: Run,
         *,
         logger: logging.Logger | Literal['default'] | None,
     ) -> None:
@@ -1689,8 +1683,6 @@ class _ActorType:
         run_id = run_client.resource_id
         if not logger or run_id is None or run_id in self._runs_with_redirected_log:
             return
-        if self._child_run_registry.is_log_redirect_finished(key, run):
-            return
 
         self._runs_with_redirected_log.add(run_id)
         try:
@@ -1698,19 +1690,13 @@ class _ActorType:
             since = self._redirect_log_since(key, run_id)
             try:
                 streamed_log = await run_client.get_streamed_log(to_logger=to_logger, since=since)
+                # The log of a finished run is complete, so it is read in one request, not as a stream.
+                whole_log = await run_client.log().get_as_bytes(raw=True)
+                streamed_log._process_whole_log(whole_log)  # noqa: SLF001
             except Exception:
                 self.log.warning('Failed to redirect the log of the run', exc_info=True, extra={'run_id': run_id})
                 return
-
-            # The log stream of a finished run ends once it delivered the whole log.
-            streaming_task = streamed_log.start()
-            try:
-                done, _ = await asyncio.wait({streaming_task}, timeout=_FINISHED_RUN_LOG_TIMEOUT.total_seconds())
-            finally:
-                await streamed_log.stop()
-            await self._child_run_registry.record_redirected_log(
-                key, run_id, streamed_log.last_redirected_at, finished_run=run if done else None
-            )
+            await self._child_run_registry.record_redirected_log(key, run_id, streamed_log.last_redirected_at)
         finally:
             self._runs_with_redirected_log.discard(run_id)
 
@@ -1749,23 +1735,15 @@ class _ActorType:
                 )
                 return await run_client.wait_for_finish(wait_duration=wait)
 
-            redirected_finished_run: Run | None = None
-
             async def record_redirected_log(_: EventPersistStateData | None = None) -> None:
                 if key is not None:
-                    await self._child_run_registry.record_redirected_log(
-                        key, run_id, streamed_log.last_redirected_at, finished_run=redirected_finished_run
-                    )
+                    await self._child_run_registry.record_redirected_log(key, run_id, streamed_log.last_redirected_at)
 
-            # The event is also emitted before a migration and a reboot, after which the redirect cannot record.
+            # The event is also emitted before a migration and a reboot, after which this process records nothing.
             self.event_manager.on(event=Event.PERSIST_STATE, listener=record_redirected_log)
             try:
                 async with status_redirector, streamed_log:
-                    finished_run = await run_client.wait_for_finish(wait_duration=wait)
-                # The log is redirected up to its end only once the redirect of a finished run stopped.
-                if finished_run is not None and finished_run.status in TERMINAL_RUN_STATUSES:
-                    redirected_finished_run = finished_run
-                return finished_run
+                    return await run_client.wait_for_finish(wait_duration=wait)
             finally:
                 self.event_manager.off(event=Event.PERSIST_STATE, listener=record_redirected_log)
                 await record_redirected_log()
@@ -1862,7 +1840,7 @@ class _ActorType:
         client_webhooks = to_client_representations(webhooks)
 
         task_client = client.task(task_id)
-        run, _, _ = await self._start_child_run(
+        run, _ = await self._start_child_run(
             run_name=run_name,
             client=client,
             timeout=timeout,
@@ -1938,8 +1916,8 @@ class _ActorType:
                 the run finishes or `wait` runs out, since the redirect waits that long for the last status message
                 of the run. The timestamp of the last redirected log message is recorded with the run in the child run
                 registry, and a later call that returns the recorded run, e.g. after a migration, continues the redirect
-                1 ms after it. A recorded run whose log was not redirected yet gets its whole log redirected. That
-                also holds for a recorded run that is already finished, unless its log was redirected up to its end.
+                1 ms after it. A recorded run whose log was not redirected yet gets its whole log redirected.
+                A recorded run that is already finished gets the rest of its log redirected.
             run_name: Optional name of the child run, unique within this Actor run. Every child run is recorded in the
                 child run registry, and a later call with the same name returns the run recorded under it, also after a
                 migration, reboot or resurrection of this Actor. The recorded run is returned in whatever status it is
@@ -1984,7 +1962,7 @@ class _ActorType:
         client_webhooks = to_client_representations(webhooks)
 
         task_client = client.task(task_id)
-        started_run, key, _ = await self._start_child_run(
+        started_run, key = await self._start_child_run(
             run_name=run_name,
             client=client,
             timeout=timeout,
