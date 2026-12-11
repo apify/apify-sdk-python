@@ -9,7 +9,6 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
-import impit
 import pytest
 
 from apify_client import ApifyClient, ApifyClientAsync
@@ -30,6 +29,7 @@ if TYPE_CHECKING:
 
 _TOKEN_ENV_VAR = 'APIFY_TEST_USER_API_TOKEN'
 _API_URL_ENV_VAR = 'APIFY_INTEGRATION_TESTS_API_URL'
+_ACTOR_RUNTIME_ENV_VAR = 'APIFY_E2E_TESTS_ON_ACTOR_RUNTIME'
 _SDK_ROOT_PATH = Path(__file__).parent.parent.parent.resolve()
 _PYTHON_VERSION = f'{sys.version_info[0]}.{sys.version_info[1]}'
 _MAX_BUILD_ATTEMPTS = 2
@@ -45,28 +45,15 @@ _HEAVY_IMAGE_SUITES = ('tests/e2e/test_crawlee/', 'tests/e2e/test_scrapy/')
 CHARGE_PROPAGATION_TIMEOUT = 120
 
 
-def _is_actor_runtime(api_url: str | None) -> bool:
-    """Tell whether the API at `api_url` is the local Actor runtime, which serves its own `/actor-runtime` routes."""
-    if api_url is None:
-        return False
-
-    try:
-        response = impit.Client(timeout=10).get(f'{api_url}/actor-runtime/skill')
-    except impit.HTTPError:
-        return False
-
-    return response.status_code == 200
-
-
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
-    """Schedule the tests with the heaviest Actor images first, and skip the tests the target API can't run.
+    """Schedule the tests with the heaviest Actor images first, and skip the tests the local Actor runtime can't run.
 
     pytest-xdist distributes the collection in order, so the longest tests have to come first for the workers to
     finish at roughly the same time.
     """
     items.sort(key=lambda item: not item.nodeid.startswith(_HEAVY_IMAGE_SUITES))
 
-    if not _is_actor_runtime(os.getenv(_API_URL_ENV_VAR)):
+    if os.getenv(_ACTOR_RUNTIME_ENV_VAR) != '1':
         return
 
     for item in items:

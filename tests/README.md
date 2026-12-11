@@ -80,6 +80,7 @@ apify runtime start --detach
 
 export APIFY_INTEGRATION_TESTS_API_URL=http://localhost:3333
 export APIFY_TEST_USER_API_TOKEN=local-actor-runtime-token
+export APIFY_E2E_TESTS_ON_ACTOR_RUNTIME=1
 uv run poe e2e-tests
 ```
 
@@ -106,7 +107,7 @@ async def test_actor_metamorphs_into_another_actor(
 ) -> None: ...
 ```
 
-The tests detect the runtime by its `/actor-runtime` API routes and skip the marked tests there. On the Apify platform, the marker has no effect. CI doesn't run the marked tests, so run them on the platform yourself after changing them.
+With `APIFY_E2E_TESTS_ON_ACTOR_RUNTIME=1`, the marked tests are skipped. Without it, the marker has no effect. CI doesn't run the marked tests, so run them on the platform yourself after changing them.
 
 ### E2E test fixtures
 
