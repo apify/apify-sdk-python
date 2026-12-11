@@ -127,12 +127,14 @@ jobs:
         with:
           path: ./website/build
 
-  # The service account token is only used in jobs that do not run the docs toolchain.
+  # The app tokens are only requested in jobs that do not run the docs toolchain.
   commit_docs_theme:
     name: Commit docs theme update
     needs: [build_docs]
     permissions:
       contents: read
+      # For the Open Source Release Bot token.
+      id-token: write
     runs-on: ubuntu-latest
     environment:
       name: automation
@@ -158,13 +160,21 @@ jobs:
           name: docs-theme-update
           path: website
 
+      - name: Get Open Source Release Bot token
+        id: app-token
+        uses: apify/actions/get-github-app-token@v1.15.0
+        with:
+          app: apify-open-source-release-bot
+          permissions: |
+            contents: write
+
       - name: Commit the updated package.json and lockfile
         uses: apify/actions/signed-commit@v1.9.0
         with:
           message: "chore: Automatic docs theme update [skip ci]"
           add: website/package.json website/pnpm-lock.yaml
           pull: --rebase --autostash
-          github-token: ${{ secrets.APIFY_SERVICE_ACCOUNT_GITHUB_TOKEN }}
+          github-token: ${{ steps.app-token.outputs.token }}
 
   deploy_docs:
     name: Deploy docs
@@ -197,7 +207,7 @@ jobs:
     steps:
       - name: Get Docs Deployer token
         id: app-token
-        uses: apify/actions/get-github-app-token@v1.14.0
+        uses: apify/actions/get-github-app-token@v1.15.0
         with:
           app: apify-docs-deployer
           repositories: apify-docs-private
