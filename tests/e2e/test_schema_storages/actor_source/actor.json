@@ -1,5 +1,6 @@
 {
     "actorSpecification": 1,
+    "name": "schema-storages",
     "version": "0.0",
     "storages": {
         "datasets": {

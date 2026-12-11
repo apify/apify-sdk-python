@@ -4,6 +4,8 @@ from collections import Counter
 from datetime import timedelta
 from typing import TYPE_CHECKING
 
+import pytest
+
 from ..._utils import poll_until_condition
 from .actor_source.main_delayed_chain_crawler import IN_FLIGHT_LOG_MARKER
 from .conftest import read_actor_source
@@ -14,6 +16,9 @@ if TYPE_CHECKING:
     from ..conftest import MakeActorFunction
 
 
+@pytest.mark.skip_on_actor_runtime(
+    reason='The key-value store key listing lacks `recordPublicUrl`, which `apify-client` requires.'
+)
 async def test_graceful_abort_crawler(make_actor: MakeActorFunction, apify_client_async: ApifyClientAsync) -> None:
     """A graceful abort persists the crawler statistics, and every handled request has its item pushed exactly once."""
     actor = await make_actor(

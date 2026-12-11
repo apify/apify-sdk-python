@@ -4,6 +4,7 @@ from decimal import Decimal
 from functools import partial
 from typing import TYPE_CHECKING
 
+import pytest
 import pytest_asyncio
 
 from crawlee._utils.crypto import crypto_random_object_id
@@ -214,7 +215,9 @@ async def test_actor_push_data_combined_budget_limit(
     """
     run = await run_actor(ppe_push_data_actor, max_total_charge_usd=Decimal('0.20'))
 
-    assert run.status == 'SUCCEEDED'
+    # The two items use up the whole budget, and a run that reaches its charge limit is auto-aborted. The run ends
+    # as SUCCEEDED when the Actor exits before the abort arrives, and as ABORTED otherwise.
+    assert run.status in ('SUCCEEDED', 'ABORTED')
 
     expected_counts = {
         'push-item': 2,
@@ -233,6 +236,7 @@ async def test_actor_push_data_combined_budget_limit(
     assert run.charged_event_counts == expected_counts
 
 
+@pytest.mark.skip_on_actor_runtime(reason='Multi-tenant Actor Standby is not emulated.')
 async def test_actor_charge_in_multi_tenant_standby_run(
     make_actor: MakeActorFunction,
     apify_client_async: ApifyClientAsync,

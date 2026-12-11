@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
+import impit
 import pytest
 
 from apify_client import ApifyClient, ApifyClientAsync
@@ -32,6 +33,7 @@ _API_URL_ENV_VAR = 'APIFY_INTEGRATION_TESTS_API_URL'
 _SDK_ROOT_PATH = Path(__file__).parent.parent.parent.resolve()
 _PYTHON_VERSION = f'{sys.version_info[0]}.{sys.version_info[1]}'
 _MAX_BUILD_ATTEMPTS = 2
+_SKIP_ON_ACTOR_RUNTIME_MARKER = 'skip_on_actor_runtime'
 
 # The Actors in these suites install browsers or Scrapy into their images, so their platform builds take several
 # times longer than the rest of the suite.
@@ -43,13 +45,37 @@ _HEAVY_IMAGE_SUITES = ('tests/e2e/test_crawlee/', 'tests/e2e/test_scrapy/')
 CHARGE_PROPAGATION_TIMEOUT = 120
 
 
+def _is_actor_runtime(api_url: str | None) -> bool:
+    """Tell whether the API at `api_url` is the local Actor runtime, which serves its own `/actor-runtime` routes."""
+    if api_url is None:
+        return False
+
+    try:
+        response = impit.Client(timeout=10).get(f'{api_url}/actor-runtime/skill')
+    except impit.HTTPError:
+        return False
+
+    return response.status_code == 200
+
+
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
-    """Schedule the tests with the heaviest Actor images first.
+    """Schedule the tests with the heaviest Actor images first, and skip the tests the target API can't run.
 
     pytest-xdist distributes the collection in order, so the longest tests have to come first for the workers to
     finish at roughly the same time.
     """
     items.sort(key=lambda item: not item.nodeid.startswith(_HEAVY_IMAGE_SUITES))
+
+    if not _is_actor_runtime(os.getenv(_API_URL_ENV_VAR)):
+        return
+
+    for item in items:
+        marker = item.get_closest_marker(_SKIP_ON_ACTOR_RUNTIME_MARKER)
+        if marker is None:
+            continue
+
+        reason = marker.kwargs['reason']
+        item.add_marker(pytest.mark.skip(reason=f'Not supported by the local Actor runtime: {reason}'))
 
 
 @pytest.fixture(scope='session')
@@ -339,7 +365,7 @@ def make_actor(
         actor_client = apify_client.actor(actor_id)
         actor = actor_client.get()
 
-        if actor is not None and actor.pricing_infos is not None:
+        if actor is not None and actor.pricing_infos:
             # Convert Pydantic models to dicts before mixing with plain dict
             existing_pricing_infos = [pi.model_dump(by_alias=True, exclude_none=True) for pi in actor.pricing_infos]
             # The API requires the new record to start strictly after all existing records.
