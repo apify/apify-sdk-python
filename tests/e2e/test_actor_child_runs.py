@@ -837,9 +837,11 @@ async def test_child_run_log_redirect_continues_in_the_next_parent_process(
 
     async def main() -> None:
         async with Actor:
-            for number in range(5):
-                Actor.log.info(f'Line {number}')
-                await asyncio.sleep(1)
+            Actor.log.info('Logged while the parent redirects')
+            # The test sets the record once no parent redirects the log.
+            while await Actor.get_value('PARENT_STOPPED') is None:  # noqa: ASYNC110
+                await asyncio.sleep(0.5)
+            Actor.log.info('Logged while no parent redirects')
 
     child_actor = await make_actor(label='child-run-log-reattach', main_func=main)
     child_actor_id = child_actor.resource_id
@@ -853,16 +855,28 @@ async def test_child_run_log_redirect_continues_in_the_next_parent_process(
         # The logger also gets the status messages of the child run.
         return [message for message in messages if not message.startswith('Status: ')]
 
+    def is_first_line_redirected() -> bool:
+        return any('Logged while the parent redirects' in line for line in get_redirected_lines())
+
     # Leaving the `Actor` exits the process by default, which would end the test.
     async with Actor(exit_process=False):
-        # The call returns while the child run still logs.
-        await Actor.call(child_actor_id, run_name='child', logger=redirect_logger, wait=timedelta(seconds=5))
-    line_count_before_reattach = len(get_redirected_lines())
+        call = asyncio.create_task(Actor.call(child_actor_id, run_name='child', logger=redirect_logger))
+        assert await poll_until_condition(is_first_line_redirected, timeout=120, poll_interval=0.5)
+        call.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await call
+        [child_run_client] = await Actor.child_runs()
+
+    child_run_id = child_run_client.resource_id
+    assert child_run_id is not None
+    child_run_client = apify_client_async.run(child_run_id)
+    await child_run_client.key_value_store().set_record('PARENT_STOPPED', value=True)
+    await child_run_client.wait_for_finish(wait_duration=timedelta(seconds=120))
+    assert not any('Logged while no parent redirects' in line for line in get_redirected_lines())
 
     async with Actor(exit_process=False):
         run = await Actor.call(child_actor_id, run_name='child', logger=redirect_logger)
 
-    child_log = await apify_client_async.run(run.id).log().get(raw=True) or ''
-    child_lines = child_log.splitlines()
-    assert get_redirected_lines() == child_lines
-    assert 0 < line_count_before_reattach < len(child_lines)
+    assert run.status == 'SUCCEEDED'
+    child_log = await child_run_client.log().get(raw=True) or ''
+    assert get_redirected_lines() == child_log.splitlines()
