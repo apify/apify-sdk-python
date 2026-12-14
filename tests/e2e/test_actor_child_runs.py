@@ -848,8 +848,6 @@ async def test_child_run_log_redirect_continues_in_the_next_parent_process(
             while await Actor.get_value('PARENT_REATTACHED') is None:  # noqa: ASYNC110
                 await asyncio.sleep(0.2)
             Actor.log.info('Logged in the second parent run')
-            # The test aborts the run once the line is redirected.
-            await asyncio.sleep(300)
 
     child_actor = await make_actor(label='child-run-log-reattach', main_func=main)
     child_actor_id = child_actor.resource_id
@@ -910,4 +908,5 @@ async def test_child_run_log_redirect_continues_in_the_next_parent_process(
         await redirect_until(phase_lines[2], before_waiting=release_last_line)
         assert get_redirected_phase_lines() == phase_lines
     finally:
+        # A child run of a failed test would wait for its records until it times out.
         await child_run_client.abort()
