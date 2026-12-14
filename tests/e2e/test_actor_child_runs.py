@@ -289,7 +289,7 @@ async def test_implicit_run_name_resolves_identical_call_after_reboot(
     implicit_keys = [key for key in records if key.startswith('implicit:')]
     assert len(implicit_keys) == 2
     for key in implicit_keys:
-        assert key == f'implicit:{records[key]["checksum"]}'
+        assert key == f'implicit:{records[key]["checksum"][:63]}'
     assert 'name:explicit' in records
     assert len(records) == 3
 
