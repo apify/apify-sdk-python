@@ -231,7 +231,105 @@ jobs:
   e2e_tests:
     name: E2E tests (${{ matrix.python-version }}, ${{ matrix.os }})
 
-    if: inputs.run_tests
+    if: >-
+      ${{
+        inputs.run_tests && (
+          (github.event_name == 'pull_request' && github.event.pull_request.head.repo.owner.login == 'apify') ||
+          (github.event_name == 'push' && github.ref == 'refs/heads/master') ||
+          github.event_name == 'workflow_dispatch'
+        )
+      }}
+
+    environment:
+      name: ${{ github.event_name == 'pull_request' && 'e2e-tests-pr' || 'e2e-tests' }}
+      deployment: false
+
+    strategy:
+      matrix:
+        os: [ubuntu-latest]
+        python-version: ["3.11", "3.15"]
+
+    runs-on: ${{ matrix.os }}
+
+    # Limit E2E tests to at most 2 concurrently running jobs across all workflow runs in the repository
+    # to avoid hitting the Apify API rate limits. A concurrency group allows only one running job, so each
+    # matrix entry gets its own group (one slot per Python version).
+    concurrency:
+      group: e2e-tests-${{ matrix.python-version }}
+      cancel-in-progress: false
+
+    env:
+      TESTS_CONCURRENCY: "16"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Set up uv package manager
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install Python dependencies
+        run: uv run poe install-dev
+
+      - name: Run E2E tests
+        run: uv run poe e2e-tests-cov
+        env:
+          APIFY_TEST_USER_API_TOKEN: ${{ secrets.APIFY_TEST_USER_PYTHON_SDK_API_TOKEN }}
+
+      - name: Upload E2E test coverage
+        if: >-
+          ${{
+            matrix.os == 'ubuntu-latest' &&
+            matrix.python-version == '3.15' &&
+            env.CODECOV_TOKEN != ''
+          }}
+        uses: codecov/codecov-action@v7.1.1
+        env:
+          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+        with:
+          token: ${{ env.CODECOV_TOKEN }}
+          files: coverage-e2e.xml
+          flags: e2e
+
+  workflow_change_check:
+    name: Workflow change check
+    if: inputs.run_tests && github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.changed-files.outputs.any_changed }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Get changed workflow files
+        id: changed-files
+        uses: tj-actions/changed-files@v47.0.6
+        with:
+          files: .github/workflows/_checks.yaml
+
+  e2e_tests_actor_runtime:
+    name: E2E tests on Actor runtime (${{ matrix.python-version }}, ${{ matrix.os }})
+
+    # Pull requests from forks can't read the Apify API token, so their E2E tests run against the local Actor
+    # runtime. A pull request that changes this workflow runs them too, so that this job gets tested.
+    needs: [workflow_change_check]
+    if: >-
+      ${{
+        inputs.run_tests &&
+        github.event_name == 'pull_request' && (
+          github.event.pull_request.head.repo.owner.login != 'apify' ||
+          needs.workflow_change_check.outputs.changed == 'true'
+        )
+      }}
 
     strategy:
       matrix:
@@ -243,7 +341,7 @@ jobs:
 
     env:
       TESTS_CONCURRENCY: "16"
-      # The E2E tests run against the local Actor runtime, which accepts any non-empty token.
+      # The local Actor runtime accepts any non-empty token.
       APIFY_TEST_USER_API_TOKEN: local-actor-runtime-token
       APIFY_INTEGRATION_TESTS_API_URL: http://localhost:3333
       APIFY_E2E_TESTS_ON_ACTOR_RUNTIME: "1"
