@@ -15,6 +15,8 @@ from apify._child_runs import CHILD_RUNS_KEY, TERMINAL_RUN_STATUSES
 from apify._consts import ApifyEnvVars
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     import pytest
 
     from apify_client import ApifyClientAsync
@@ -830,18 +832,24 @@ async def test_child_run_log_redirect_continues_in_the_next_parent_process(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A parent that reattaches to its child run redirects each of its log lines once, also the ones it missed.
+    """A parent that reattaches to its child run redirects each of its log lines once, also the one it missed.
 
-    The parent runs in the test process, and leaving and entering the `Actor` again stands for its next process.
+    The parent runs in the test process, and leaving and entering the `Actor` again stands for its next process. The
+    child logs one line in each phase, and waits for a record in its default KVS before it enters the next phase.
     """
 
     async def main() -> None:
         async with Actor:
-            Actor.log.info('Logged while the parent redirects')
-            # The test sets the record once no parent redirects the log.
+            Actor.log.info('Logged in the first parent run')
             while await Actor.get_value('PARENT_STOPPED') is None:  # noqa: ASYNC110
-                await asyncio.sleep(0.5)
-            Actor.log.info('Logged while no parent redirects')
+                await asyncio.sleep(0.2)
+            Actor.log.info('Logged between the parent runs')
+            await Actor.set_value('LOGGED_BETWEEN_PARENT_RUNS', value=True)
+            while await Actor.get_value('PARENT_REATTACHED') is None:  # noqa: ASYNC110
+                await asyncio.sleep(0.2)
+            Actor.log.info('Logged in the second parent run')
+            # The test aborts the run once the line is redirected.
+            await asyncio.sleep(300)
 
     child_actor = await make_actor(label='child-run-log-reattach', main_func=main)
     child_actor_id = child_actor.resource_id
@@ -849,34 +857,57 @@ async def test_child_run_log_redirect_continues_in_the_next_parent_process(
     monkeypatch.setenv(ApifyEnvVars.TOKEN, apify_token)
     redirect_logger = logging.getLogger('child-run-log')
     caplog.set_level(logging.DEBUG, logger=redirect_logger.name)
+    phase_lines = [
+        'Logged in the first parent run',
+        'Logged between the parent runs',
+        'Logged in the second parent run',
+    ]
 
-    def get_redirected_lines() -> list[str]:
+    def get_redirected_phase_lines() -> list[str]:
         messages = [record.getMessage() for record in caplog.records if record.name == redirect_logger.name]
-        # The logger also gets the status messages of the child run.
-        return [message for message in messages if not message.startswith('Status: ')]
+        return [phase_line for message in messages for phase_line in phase_lines if message.endswith(phase_line)]
 
-    def is_first_line_redirected() -> bool:
-        return any('Logged while the parent redirects' in line for line in get_redirected_lines())
+    async def redirect_until(phase_line: str, *, before_waiting: Callable[[], Awaitable[object]] | None = None) -> str:
+        """Redirect the log of the child run in a new process of the parent until `phase_line` is redirected."""
+        # Leaving the `Actor` exits the process by default, which would end the test.
+        async with Actor(exit_process=False):
+            call = asyncio.create_task(Actor.call(child_actor_id, run_name='child', logger=redirect_logger))
+            try:
+                if before_waiting is not None:
+                    await before_waiting()
+                await poll_until_condition(
+                    get_redirected_phase_lines, lambda lines: phase_line in lines, timeout=120, poll_interval=0.2
+                )
+            finally:
+                call.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await call
+            [child_run_client] = await Actor.child_runs()
+        child_run_id = child_run_client.resource_id
+        assert child_run_id is not None
+        return child_run_id
 
-    # Leaving the `Actor` exits the process by default, which would end the test.
-    async with Actor(exit_process=False):
-        call = asyncio.create_task(Actor.call(child_actor_id, run_name='child', logger=redirect_logger))
-        assert await poll_until_condition(is_first_line_redirected, timeout=120, poll_interval=0.5)
-        call.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await call
-        [child_run_client] = await Actor.child_runs()
-
-    child_run_id = child_run_client.resource_id
-    assert child_run_id is not None
+    child_run_id = await redirect_until(phase_lines[0])
     child_run_client = apify_client_async.run(child_run_id)
-    await child_run_client.key_value_store().set_record('PARENT_STOPPED', value=True)
-    await child_run_client.wait_for_finish(wait_duration=timedelta(seconds=120))
-    assert not any('Logged while no parent redirects' in line for line in get_redirected_lines())
+    child_kvs = child_run_client.key_value_store()
+    try:
+        assert get_redirected_phase_lines() == phase_lines[:1]
 
-    async with Actor(exit_process=False):
-        run = await Actor.call(child_actor_id, run_name='child', logger=redirect_logger)
+        # No process of the parent redirects the log while the child logs its second line.
+        await child_kvs.set_record('PARENT_STOPPED', value=True)
+        await poll_until_condition(
+            lambda: child_kvs.get_record('LOGGED_BETWEEN_PARENT_RUNS'), timeout=120, poll_interval=0.2
+        )
+        assert get_redirected_phase_lines() == phase_lines[:1]
 
-    assert run.status == 'SUCCEEDED'
-    child_log = await child_run_client.log().get(raw=True) or ''
-    assert get_redirected_lines() == child_log.splitlines()
+        async def release_last_line() -> None:
+            # The reattached parent gets the line it missed before the child logs the last one.
+            await poll_until_condition(
+                get_redirected_phase_lines, lambda lines: phase_lines[1] in lines, timeout=120, poll_interval=0.2
+            )
+            await child_kvs.set_record('PARENT_REATTACHED', value=True)
+
+        await redirect_until(phase_lines[2], before_waiting=release_last_line)
+        assert get_redirected_phase_lines() == phase_lines
+    finally:
+        await child_run_client.abort()
