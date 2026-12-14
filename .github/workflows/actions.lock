@@ -16,6 +16,7 @@ workflows:
     '.github/workflows/factory_review.yaml':
         - 'apify/actions@v1.10.0'
     '.github/workflows/manual_release_beta.yaml':
+        - 'apify/actions@v1.15.0'
         - 'apify/actions@v1.9.0'
     '.github/workflows/manual_release_docs.yaml':
         - 'actions/checkout@v7.0.1'
@@ -26,9 +27,11 @@ workflows:
         - 'actions/setup-python@v7.1.0'
         - 'actions/upload-artifact@v7.0.2'
         - 'actions/upload-pages-artifact@v5.0.0'
+        - 'apify/actions@v1.15.0'
         - 'apify/actions@v1.9.0'
         - 'astral-sh/setup-uv@v10.4.2'
     '.github/workflows/manual_release_stable.yaml':
+        - 'apify/actions@v1.15.0'
         - 'apify/actions@v1.9.0'
         - 'softprops/action-gh-release@v3.0.5'
     '.github/workflows/manual_version_docs.yaml':
@@ -37,6 +40,7 @@ workflows:
         - 'actions/setup-node@v7.1.0'
         - 'actions/setup-python@v7.1.0'
         - 'actions/upload-artifact@v7.0.2'
+        - 'apify/actions@v1.15.0'
         - 'apify/actions@v1.9.0'
         - 'astral-sh/setup-uv@v10.4.2'
     '.github/workflows/on_issue.yaml':
@@ -173,6 +177,11 @@ dependencies:
     'apify/actions@v1.10.0':
         ref: 'v1.10.0'
         commit: 'sha1-62f09e2456d6bfab33891dc37a604c67aeb98298'
+        owner_id: 24586296
+        repo_id: 1238646352
+    'apify/actions@v1.15.0':
+        ref: 'v1.15.0'
+        commit: 'sha1-fdcde7e606040a4668377b94402d43f37acd5b19'
         owner_id: 24586296
         repo_id: 1238646352
     'apify/actions@v1.9.0':
