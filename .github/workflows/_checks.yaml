@@ -381,15 +381,13 @@ jobs:
           curl --fail --silent --show-error --retry 30 --retry-delay 2 --retry-all-errors \
             --header "Authorization: Bearer $APIFY_TEST_USER_API_TOKEN" \
             "$APIFY_INTEGRATION_TESTS_API_URL/v2/users/me"
-          # The CLI starts the container with `--rm`, so its log is lost if the runtime exits. Keep a copy.
-          nohup docker logs --follow apify-actor-runtime > "$RUNNER_TEMP/actor-runtime.log" 2>&1 &
 
       - name: Run E2E tests
         run: uv run poe e2e-tests
 
       - name: Print the Actor runtime log
         if: failure()
-        run: tail --lines 500 "$RUNNER_TEMP/actor-runtime.log"
+        run: docker logs --tail 500 apify-actor-runtime
 
   package_check:
     name: Package check
