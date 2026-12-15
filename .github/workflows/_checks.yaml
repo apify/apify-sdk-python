@@ -374,8 +374,6 @@ jobs:
         run: |
           apify runtime install
           apify runtime start --detach
-          curl --fail --silent --show-error --retry 30 --retry-delay 2 --retry-all-errors \
-            --header "Authorization: Bearer any-token" http://localhost:3333/v2/users/me
 
       - name: Run E2E tests
         run: uv run poe e2e-tests-actor-runtime
