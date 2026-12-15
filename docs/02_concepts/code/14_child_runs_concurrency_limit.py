@@ -22,9 +22,10 @@ async def main() -> None:
             )
             for index, url in enumerate(START_URLS)
         ]
-        runs = await asyncio.gather(*calls)
 
-        for run in runs:
+        # Log each child run as soon as it finishes.
+        for next_finished in asyncio.as_completed(calls):
+            run = await next_finished
             Actor.log.info(f'Child run {run.id} finished with status {run.status}')
 
 

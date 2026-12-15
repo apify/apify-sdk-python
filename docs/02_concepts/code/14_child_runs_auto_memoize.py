@@ -16,7 +16,7 @@ async def main() -> None:
         # same implicit run name and resolve to the same child run.
         first = await Actor.start('apify/website-content-crawler', run_input)
         second = await Actor.start('apify/website-content-crawler', run_input)
-        Actor.log.info(f'Same run: {first.id == second.id}')
+        assert first.id == second.id
 
         # An explicit run name starts a separate run.
         third = await Actor.start(
@@ -24,7 +24,7 @@ async def main() -> None:
             run_input,
             run_name='second-crawl',
         )
-        Actor.log.info(f'Same run: {first.id == third.id}')
+        assert first.id != third.id
 
 
 if __name__ == '__main__':
