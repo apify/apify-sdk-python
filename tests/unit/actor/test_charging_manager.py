@@ -12,7 +12,7 @@ from apify_client._models import ActorChargeEvent, PayPerEventActorPricingInfo
 from crawlee import service_locator
 from crawlee.events._types import Event, EventPersistStateData
 
-from apify._charging import CHARGING_STATE_KEY, ChargingManagerImplementation
+from apify._charging import CHARGING_STATE_KEY, LEGACY_CHARGING_STATE_KEY, ChargingManagerImplementation
 from apify._configuration import Configuration
 from apify.storages import KeyValueStore
 
@@ -926,6 +926,31 @@ async def test_persisted_counts_take_over_where_higher(mock_client: MagicMock) -
         assert cm.get_charged_event_count('scrape') == 2
         assert cm.calculate_total_charged_amount() == Decimal('0.13')
         assert cm.calculate_max_event_charge_count_within_limit('search') == 987
+
+
+async def test_persisted_counts_are_read_from_legacy_key(mock_client: MagicMock) -> None:
+    """Counts stored only under the legacy key are loaded and copied to the current key."""
+    key_value_store = await KeyValueStore.open()
+    await key_value_store.set_value(LEGACY_CHARGING_STATE_KEY, {'chargedEventCounts': {'search': 3, 'scrape': 1}})
+
+    cm = ChargingManagerImplementation(_make_platform_ppe_config(), mock_client)
+    async with cm:
+        assert cm.get_charged_event_count('search') == 3
+        assert cm.get_charged_event_count('scrape') == 2
+
+    stored = await key_value_store.get_value(CHARGING_STATE_KEY)
+    assert stored == {'chargedEventCounts': {'search': 3, 'scrape': 2}}
+
+
+async def test_current_key_takes_precedence_over_legacy_key(mock_client: MagicMock) -> None:
+    """Counts under the current key are used and the legacy record is ignored."""
+    key_value_store = await KeyValueStore.open()
+    await key_value_store.set_value(CHARGING_STATE_KEY, {'chargedEventCounts': {'search': 3}})
+    await key_value_store.set_value(LEGACY_CHARGING_STATE_KEY, {'chargedEventCounts': {'search': 5}})
+
+    cm = ChargingManagerImplementation(_make_platform_ppe_config(), mock_client)
+    async with cm:
+        assert cm.get_charged_event_count('search') == 3
 
 
 async def test_charged_counts_are_persisted(mock_client: MagicMock) -> None:
