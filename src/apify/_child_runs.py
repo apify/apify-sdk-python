@@ -6,12 +6,20 @@ import hashlib
 import json
 import math
 import re
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from logging import getLogger
 from typing import TYPE_CHECKING, Any, Literal
 from weakref import WeakValueDictionary
 
-from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, ValidationError, model_serializer
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    ValidationError,
+    field_serializer,
+    model_serializer,
+)
 from pydantic.alias_generators import to_camel
 
 from apify_client._resource_clients import RunClientAsync
@@ -169,6 +177,13 @@ class ChildRunRecord(BaseModel):
     last_redirected_log_at: datetime | None = None
     """Timestamp of the last message of the run's log that this Actor run redirected to its own log, `None` if it
     redirected none."""
+
+    @field_serializer('last_redirected_log_at', when_used='json')
+    def _serialize_last_redirected_log_at(self, value: datetime | None) -> str | None:
+        # Milliseconds and `Z`, as the platform log and `Date.toISOString` of the JS SDK write a timestamp.
+        if value is None:
+            return None
+        return value.astimezone(UTC).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
 
     @model_serializer(mode='wrap')
     def _serialize(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:

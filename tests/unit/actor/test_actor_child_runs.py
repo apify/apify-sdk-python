@@ -431,8 +431,75 @@ async def test_named_call_redirects_the_rest_of_a_finished_run_log(
     assert get_streamed_log.call_args.kwargs['since'] == datetime(2024, 8, 8, 12, 13, 0, 124000, tzinfo=UTC)
     log_client.get_as_bytes.assert_awaited_once_with(raw=True)
     streamed_log._process_whole_log.assert_called_once_with(b'whole log')
-    assert stored['runs'][name_key('scrape-eu')]['lastRedirectedLogAt'] == '2024-08-08T12:13:05Z'
+    assert stored['runs'][name_key('scrape-eu')]['lastRedirectedLogAt'] == '2024-08-08T12:13:05.000Z'
     assert apify_client_async_patcher.calls['run']['wait_for_finish'] == []
+
+
+async def test_named_call_returns_finished_run_when_its_log_redirect_fails(
+    apify_client_async_patcher: ApifyClientAsyncPatcher, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A named call whose recorded run finished returns it and records nothing when the log redirect fails."""
+    get_streamed_log = Mock(side_effect=RuntimeError('API is down'))
+    apify_client_async_patcher.patch('run', 'get', return_value=make_run('old-run', 'SUCCEEDED'))
+    apify_client_async_patcher.patch('run', 'get_streamed_log', replacement_method=get_streamed_log)
+
+    async with Actor:
+        await record_child_run('scrape-eu', 'old-run')
+        run = await Actor.call('some-actor', run_name='scrape-eu')
+        kvs = await Actor.open_key_value_store()
+        stored = await kvs.get_value(CHILD_RUNS_KEY)
+
+    assert run.status == 'SUCCEEDED'
+    assert 'Failed to redirect the log of the run' in caplog.text
+    assert 'lastRedirectedLogAt' not in stored['runs'][name_key('scrape-eu')]
+
+
+async def test_concurrent_named_calls_redirect_a_finished_run_log_once(
+    apify_client_async_patcher: ApifyClientAsyncPatcher, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Concurrent calls for one finished recorded run redirect the rest of its log only once."""
+    get_streamed_log = Mock(return_value=MagicMock(last_redirected_at=None))
+    log_requested = asyncio.Event()
+    release_log = asyncio.Event()
+
+    async def get_as_bytes(**_: Any) -> bytes:
+        log_requested.set()
+        await release_log.wait()
+        return b'whole log'
+
+    monkeypatch.setattr(RunClientAsync, 'log', Mock(return_value=Mock(get_as_bytes=get_as_bytes)))
+    apify_client_async_patcher.patch('run', 'get', return_value=make_run('old-run', 'SUCCEEDED'))
+    apify_client_async_patcher.patch('run', 'get_streamed_log', replacement_method=get_streamed_log)
+
+    async with Actor:
+        await record_child_run('scrape-eu', 'old-run')
+        first_call = asyncio.create_task(Actor.call('some-actor', run_name='scrape-eu'))
+        await log_requested.wait()
+        # The first call still redirects the log, so the second one returns the run without redirecting it.
+        second_run = await Actor.call('some-actor', run_name='scrape-eu')
+        release_log.set()
+        first_run = await first_call
+
+    assert first_run.id == second_run.id == 'old-run'
+    get_streamed_log.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    'redirected_at',
+    [
+        pytest.param(datetime(2024, 8, 8, 12, 13, 0, 123000, tzinfo=UTC), id='equal-timestamp'),
+        pytest.param(datetime(2024, 8, 8, 12, 12, 59, tzinfo=UTC), id='older-timestamp'),
+    ],
+)
+async def test_recording_redirected_log_keeps_a_later_timestamp(redirected_at: datetime) -> None:
+    """A timestamp of a redirected log message that is not later than the recorded one is not recorded."""
+    async with Actor:
+        await record_child_run('scrape-eu', 'old-run', last_redirected_log_at='2024-08-08T12:13:00.123Z')
+        await Actor._child_run_registry.record_redirected_log(name_key('scrape-eu'), 'old-run', redirected_at)
+        kvs = await Actor.open_key_value_store()
+        stored = await kvs.get_value(CHILD_RUNS_KEY)
+
+    assert stored['runs'][name_key('scrape-eu')]['lastRedirectedLogAt'] == '2024-08-08T12:13:00.123Z'
 
 
 @pytest.mark.parametrize(
@@ -613,7 +680,7 @@ async def test_call_records_last_redirected_log_timestamp(apify_client_async_pat
         kvs = await Actor.open_key_value_store()
         stored = await kvs.get_value(CHILD_RUNS_KEY)
 
-    assert stored['runs'][name_key('scrape-eu')]['lastRedirectedLogAt'] == '2024-08-08T12:13:00.123000Z'
+    assert stored['runs'][name_key('scrape-eu')]['lastRedirectedLogAt'] == '2024-08-08T12:13:00.123Z'
 
 
 async def test_call_records_last_redirected_log_timestamp_on_persist_state(
@@ -646,7 +713,7 @@ async def test_call_records_last_redirected_log_timestamp_on_persist_state(
             run_finished.set()
             await call
 
-    assert stored['runs'][name_key('scrape-eu')]['lastRedirectedLogAt'] == '2024-08-08T12:13:00.123000Z'
+    assert stored['runs'][name_key('scrape-eu')]['lastRedirectedLogAt'] == '2024-08-08T12:13:00.123Z'
 
 
 async def test_record_without_redirected_log_stores_no_timestamp(
