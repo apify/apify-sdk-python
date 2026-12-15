@@ -202,7 +202,7 @@ addopts = "-r a --verbose --dist worksteal"
 asyncio_default_fixture_loop_scope = "function"
 asyncio_mode = "auto"
 markers = [
-    "not_in_runtime(reason): the E2E test can not run against the local Actor runtime",
+    "not_in_runtime(reason): the E2E test cannot run against the local Actor runtime",
 ]
 timeout = 1800
 
