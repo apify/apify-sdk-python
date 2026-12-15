@@ -68,7 +68,7 @@ To run them against a different environment, also set `APIFY_INTEGRATION_TESTS_A
 
 E2E tests build Actors that use the SDK and run them. Building the Actors makes them the slowest level.
 
-The tests run on the Apify platform or against the [local Actor runtime](https://docs.apify.com/actors/development/test-and-debug/actor-runtime), a local Apify platform in a single container. CI runs them on the platform. A pull request from a fork can't read the API token, so CI runs its E2E tests against the runtime. CI does the same for a pull request that changes the `_checks.yaml` workflow, to test that job.
+The tests run on the Apify platform or against the [local Actor runtime](https://docs.apify.com/actors/development/test-and-debug/actor-runtime), a local Apify platform in a single container. CI runs them on the platform. A pull request from a fork can't read the API token, so CI runs its E2E tests against the runtime. CI does the same for a pull request that changes the `_checks.yaml` workflow, `pyproject.toml`, or `tests/e2e`, to test that job.
 
 ### Running E2E tests on the Apify platform
 
