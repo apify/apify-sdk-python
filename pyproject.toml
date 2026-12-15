@@ -202,7 +202,7 @@ addopts = "-r a --verbose --dist worksteal"
 asyncio_default_fixture_loop_scope = "function"
 asyncio_mode = "auto"
 markers = [
-    "apify_platform_only(reason): the E2E test needs something the local Actor runtime does not emulate",
+    "not_in_runtime(reason): the E2E test can not run against the local Actor runtime",
 ]
 timeout = 1800
 
@@ -267,7 +267,7 @@ e2e-tests-cov = { cmd = "uv run pytest --numprocesses=${TESTS_CONCURRENCY:-auto}
 check-code = { sequence = ["lint", "type-check", "unit-tests"], help = "Run lint, type check, and unit tests" }
 
 [tool.poe.tasks.e2e-tests-actor-runtime]
-cmd = "uv run pytest --numprocesses=${TESTS_CONCURRENCY:-auto} -m 'not apify_platform_only' tests/e2e"
+cmd = "uv run pytest --numprocesses=${TESTS_CONCURRENCY:-auto} -m 'not not_in_runtime' tests/e2e"
 help = "Run E2E tests against the local Actor runtime"
 
 [tool.poe.tasks.e2e-tests-actor-runtime.env]

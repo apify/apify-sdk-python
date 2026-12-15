@@ -11,7 +11,7 @@ if TYPE_CHECKING:
     from .conftest import MakeActorFunction, RunActorFunction
 
 
-@pytest.mark.apify_platform_only('Apify Proxy needs the proxy password of an Apify account.')
+@pytest.mark.not_in_runtime('Apify Proxy needs the proxy password of an Apify account.')
 async def test_actor_scrapy_title_spider(
     make_actor: MakeActorFunction,
     run_actor: RunActorFunction,

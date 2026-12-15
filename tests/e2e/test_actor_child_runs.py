@@ -716,7 +716,7 @@ async def test_named_task_run_is_reattached_after_reboot(
         await apify_client_async.task(task.id).delete()
 
 
-@pytest.mark.apify_platform_only('Metamorph is not emulated.')
+@pytest.mark.not_in_runtime('Metamorph is not emulated.')
 async def test_metamorph_target_inherits_child_runs(
     make_actor: MakeActorFunction,
     run_actor: RunActorFunction,

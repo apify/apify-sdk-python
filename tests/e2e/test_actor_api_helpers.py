@@ -365,7 +365,7 @@ async def test_actor_aborts_another_actor_run(
     assert inner_actor_last_run.status == 'ABORTED'
 
 
-@pytest.mark.apify_platform_only('Metamorph is not emulated.')
+@pytest.mark.not_in_runtime('Metamorph is not emulated.')
 async def test_actor_metamorphs_into_another_actor(
     make_actor: MakeActorFunction,
     run_actor: RunActorFunction,

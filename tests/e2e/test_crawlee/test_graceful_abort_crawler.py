@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from ..conftest import MakeActorFunction
 
 
-@pytest.mark.apify_platform_only(
+@pytest.mark.not_in_runtime(
     'The key-value store key listing lacks `recordPublicUrl`, which `apify-client` requires.'
 )
 async def test_graceful_abort_crawler(make_actor: MakeActorFunction, apify_client_async: ApifyClientAsync) -> None:

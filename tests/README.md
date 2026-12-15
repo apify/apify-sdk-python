@@ -95,10 +95,10 @@ The runtime gives a run the CPU share that the platform derives from the run's m
 
 ### Tests the local Actor runtime can't run
 
-The runtime doesn't emulate the whole platform. See [what it leaves out](https://github.com/apify/actor-runtime/blob/master/requirements/unsupported.md). Mark a test that needs such a feature with `apify_platform_only` and the reason:
+The runtime doesn't emulate the whole platform. See [what it leaves out](https://github.com/apify/actor-runtime/blob/master/requirements/unsupported.md). Mark a test that needs such a feature with `not_in_runtime` and the reason:
 
 ```python
-@pytest.mark.apify_platform_only('Metamorph is not emulated.')
+@pytest.mark.not_in_runtime('Metamorph is not emulated.')
 async def test_actor_metamorphs_into_another_actor(
     make_actor: MakeActorFunction,
     run_actor: RunActorFunction,

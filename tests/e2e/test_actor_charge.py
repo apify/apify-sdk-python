@@ -236,7 +236,7 @@ async def test_actor_push_data_combined_budget_limit(
     assert run.charged_event_counts == expected_counts
 
 
-@pytest.mark.apify_platform_only('Multi-tenant Actor Standby is not emulated.')
+@pytest.mark.not_in_runtime('Multi-tenant Actor Standby is not emulated.')
 async def test_actor_charge_in_multi_tenant_standby_run(
     make_actor: MakeActorFunction,
     apify_client_async: ApifyClientAsync,
