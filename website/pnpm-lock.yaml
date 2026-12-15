@@ -179,7 +179,7 @@ importers:
   .:
     dependencies:
       '@apify/docs-theme':
-        specifier: ^1.0.297
+        specifier: ^1.0.298
         version: 1.0.298(8bab0fdfdb41c1696f5c5c05ec7f9131)
       '@apify/docusaurus-plugin-typedoc-api':
         specifier: ^5.1.16
