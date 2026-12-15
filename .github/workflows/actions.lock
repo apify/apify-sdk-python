@@ -33,7 +33,7 @@ workflows:
     '.github/workflows/manual_release_stable.yaml':
         - 'apify/actions@v1.15.0'
         - 'apify/actions@v1.9.0'
-        - 'softprops/action-gh-release@v3.0.5'
+        - 'softprops/action-gh-release@v3.0.6'
     '.github/workflows/manual_version_docs.yaml':
         - 'actions/checkout@v7.0.1'
         - 'actions/download-artifact@v8.0.2'
@@ -281,9 +281,9 @@ dependencies:
         commit: 'sha1-914e7df21a07ef503a81201c76d2b11c789d3fca'
         owner_id: 823277
         repo_id: 370668507
-    'softprops/action-gh-release@v3.0.5':
-        ref: 'v3.0.5'
-        commit: 'sha1-88b783939ccdbabad21b9a37510aed7fad5f2e60'
+    'softprops/action-gh-release@v3.0.6':
+        ref: 'v3.0.6'
+        commit: 'sha1-76df9a0d4636bcedaa4271df5a97749b18adabf5'
         owner_id: 2242
         repo_id: 204253808
     'tj-actions/changed-files@v47.0.6':
