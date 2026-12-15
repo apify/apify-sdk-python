@@ -18,7 +18,6 @@ The Apify SDK lets you start, call, and transform (metamorph) other Actors direc
 
 For the full list of methods for interacting with other Actors, see the <ApiLink to="class/Actor">`Actor`</ApiLink> class in the API reference. For details on running Actors and Actor tasks on the platform, see [Actors](https://docs.apify.com/platform/actors) and [Actor tasks](https://docs.apify.com/platform/actors/tasks).
 
-
 ## Actor start
 
 The <ApiLink to="class/Actor#start">`Actor.start`</ApiLink> method starts another Actor on the Apify platform, and immediately returns the details of the started Actor run.
@@ -74,3 +73,14 @@ When you set `gracefully=True`, the platform sends `ABORTING` and `PERSIST_STATE
 <RunnableCodeBlock className="language-python" language="python">
     {InteractingAbortExample}
 </RunnableCodeBlock>
+
+## Actor child runs
+
+The runs your Actor starts with `Actor.start`, `Actor.call`, `Actor.start_task`, or `Actor.call_task` are its child runs. The SDK records them in the default key-value store, so your Actor knows about them after a migration, reboot, or resurrection. With these records, your Actor can:
+
+- List its child runs, including the runs started by earlier processes.
+- Name a child run, so that a restarted process gets the recorded run back instead of starting a new one.
+- Abort its child runs when it's aborted or exits.
+- Limit how many child runs are active at once.
+
+For details, see [Manage Actor child runs](./manage-actor-child-runs).
