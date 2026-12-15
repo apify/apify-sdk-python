@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urljoin
 
@@ -44,8 +43,7 @@ class RebootOnceMiddleware:
 
         await Actor.set_value(REBOOTED_KEY, value=True)
         logger.info(REBOOT_LOG_MARKER)
-        # The scheduler's migration listener first waits for the request in flight to finish, which takes a while.
-        await Actor.reboot(event_listeners_timeout=timedelta(seconds=30))
+        await Actor.reboot()
 
 
 class RebootSpider(Spider):

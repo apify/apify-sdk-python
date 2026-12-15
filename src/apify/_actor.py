@@ -2025,7 +2025,7 @@ class _ActorType:
     async def reboot(
         self,
         *,
-        event_listeners_timeout: timedelta | None = EVENT_LISTENERS_TIMEOUT,
+        event_listeners_timeout: timedelta | None = timedelta(seconds=30),
         custom_after_sleep: timedelta | None = None,
     ) -> None:
         """Internally reboot this Actor.
@@ -2037,7 +2037,8 @@ class _ActorType:
         until the container stops, or raise a `RuntimeError` if this Actor exits first.
 
         Args:
-            event_listeners_timeout: How long should the Actor wait for Actor event listeners to finish before exiting.
+            event_listeners_timeout: How long to wait for the `PERSIST_STATE` and `MIGRATING` listeners to finish before
+                sending the reboot request.
             custom_after_sleep: How long to sleep for after the reboot, to wait for the container to be stopped.
         """
         if not self.is_at_home():
