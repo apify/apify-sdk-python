@@ -170,7 +170,7 @@ jobs:
     if: >-
       ${{
         inputs.run_tests && (
-          (github.event_name == 'pull_request' && github.event.pull_request.head.repo.owner.login == 'apify') ||
+          (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
           (github.event_name == 'push' && github.ref == 'refs/heads/master') ||
           github.event_name == 'workflow_dispatch'
         )
@@ -234,7 +234,7 @@ jobs:
     if: >-
       ${{
         inputs.run_tests && (
-          (github.event_name == 'pull_request' && github.event.pull_request.head.repo.owner.login == 'apify') ||
+          (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
           (github.event_name == 'push' && github.ref == 'refs/heads/master') ||
           github.event_name == 'workflow_dispatch'
         )
@@ -326,7 +326,7 @@ jobs:
       ${{
         inputs.run_tests &&
         github.event_name == 'pull_request' && (
-          github.event.pull_request.head.repo.owner.login != 'apify' ||
+          github.event.pull_request.head.repo.full_name != github.repository ||
           needs.workflow_change_check.outputs.changed == 'true'
         )
       }}
