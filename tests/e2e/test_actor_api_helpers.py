@@ -5,10 +5,11 @@ import json
 from datetime import timedelta
 from typing import TYPE_CHECKING
 
+import pytest
+
 from crawlee._utils.crypto import crypto_random_object_id
 
 from .._utils import generate_unique_resource_name, poll_until_condition
-from .conftest import skip_on_actor_runtime
 from apify import Actor
 
 if TYPE_CHECKING:
@@ -364,7 +365,7 @@ async def test_actor_aborts_another_actor_run(
     assert inner_actor_last_run.status == 'ABORTED'
 
 
-@skip_on_actor_runtime('Metamorph is not emulated.')
+@pytest.mark.apify_platform_only('Metamorph is not emulated.')
 async def test_actor_metamorphs_into_another_actor(
     make_actor: MakeActorFunction,
     run_actor: RunActorFunction,

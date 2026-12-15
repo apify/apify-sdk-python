@@ -4,12 +4,13 @@ from decimal import Decimal
 from functools import partial
 from typing import TYPE_CHECKING
 
+import pytest
 import pytest_asyncio
 
 from crawlee._utils.crypto import crypto_random_object_id
 
 from .._utils import poll_until_condition
-from .conftest import CHARGE_PROPAGATION_TIMEOUT, skip_on_actor_runtime
+from .conftest import CHARGE_PROPAGATION_TIMEOUT
 from apify import Actor
 
 if TYPE_CHECKING:
@@ -235,7 +236,7 @@ async def test_actor_push_data_combined_budget_limit(
     assert run.charged_event_counts == expected_counts
 
 
-@skip_on_actor_runtime('Multi-tenant Actor Standby is not emulated.')
+@pytest.mark.apify_platform_only('Multi-tenant Actor Standby is not emulated.')
 async def test_actor_charge_in_multi_tenant_standby_run(
     make_actor: MakeActorFunction,
     apify_client_async: ApifyClientAsync,

@@ -29,7 +29,6 @@ if TYPE_CHECKING:
 
 _TOKEN_ENV_VAR = 'APIFY_TEST_USER_API_TOKEN'
 _API_URL_ENV_VAR = 'APIFY_INTEGRATION_TESTS_API_URL'
-_ACTOR_RUNTIME_ENV_VAR = 'APIFY_E2E_TESTS_ON_ACTOR_RUNTIME'
 _SDK_ROOT_PATH = Path(__file__).parent.parent.parent.resolve()
 _PYTHON_VERSION = f'{sys.version_info[0]}.{sys.version_info[1]}'
 _MAX_BUILD_ATTEMPTS = 2
@@ -42,12 +41,6 @@ _HEAVY_IMAGE_SUITES = ('tests/e2e/test_crawlee/', 'tests/e2e/test_scrapy/')
 # Redis, and the platform flushes the buffer to the run's `chargedEventCounts` every 5 s. A stalled flush holds its
 # lock for up to 45 s, so a charge can take about 50 s to show up on the run.
 CHARGE_PROPAGATION_TIMEOUT = 120
-
-
-def skip_on_actor_runtime(reason: str) -> pytest.MarkDecorator:
-    """Skip a test that the local Actor runtime can't run, when the tests run against the runtime."""
-    runs_on_actor_runtime = os.getenv(_ACTOR_RUNTIME_ENV_VAR) == '1'
-    return pytest.mark.skipif(runs_on_actor_runtime, reason=f'Not supported by the local Actor runtime: {reason}')
 
 
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:

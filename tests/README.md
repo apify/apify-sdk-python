@@ -81,33 +81,31 @@ To run them against a different environment, also set `APIFY_INTEGRATION_TESTS_A
 
 ### Running E2E tests on the local Actor runtime
 
-You need Docker or Podman and the [Apify CLI](https://docs.apify.com/cli). The runtime accepts any non-empty token.
+You need Docker or Podman and the [Apify CLI](https://docs.apify.com/cli).
 
 ```bash
 apify runtime install
 apify runtime start --detach
-
-export APIFY_INTEGRATION_TESTS_API_URL=http://localhost:3333
-export APIFY_TEST_USER_API_TOKEN=local-actor-runtime-token
-export APIFY_E2E_TESTS_ON_ACTOR_RUNTIME=1
-uv run poe e2e-tests
+uv run poe e2e-tests-actor-runtime
 ```
+
+The task needs no token. If the runtime listens on another port, set `APIFY_INTEGRATION_TESTS_API_URL`.
 
 The runtime gives a run the CPU share that the platform derives from the run's memory. A test Actor with the default 256 MB gets 1/16 of a CPU core, so it starts slowly.
 
 ### Tests the local Actor runtime can't run
 
-The runtime doesn't emulate the whole platform. See [what it leaves out](https://github.com/apify/actor-runtime/blob/master/requirements/unsupported.md). Decorate a test that needs such a feature with `skip_on_actor_runtime` from `tests/e2e/conftest.py` and the reason:
+The runtime doesn't emulate the whole platform. See [what it leaves out](https://github.com/apify/actor-runtime/blob/master/requirements/unsupported.md). Mark a test that needs such a feature with `apify_platform_only` and the reason:
 
 ```python
-@skip_on_actor_runtime('Metamorph is not emulated.')
+@pytest.mark.apify_platform_only('Metamorph is not emulated.')
 async def test_actor_metamorphs_into_another_actor(
     make_actor: MakeActorFunction,
     run_actor: RunActorFunction,
 ) -> None: ...
 ```
 
-With `APIFY_E2E_TESTS_ON_ACTOR_RUNTIME=1`, these tests are skipped. Without it, the decorator has no effect.
+The `e2e-tests-actor-runtime` task deselects the marked tests. Elsewhere, the marker has no effect.
 
 ### E2E test fixtures
 
