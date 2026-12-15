@@ -269,10 +269,8 @@ check-code = { sequence = ["lint", "type-check", "unit-tests"], help = "Run lint
 [tool.poe.tasks.e2e-tests-actor-runtime]
 cmd = "uv run pytest --numprocesses=${TESTS_CONCURRENCY:-auto} -m 'not not_in_runtime' tests/e2e"
 help = "Run E2E tests against the local Actor runtime"
-
-[tool.poe.tasks.e2e-tests-actor-runtime.env]
-APIFY_INTEGRATION_TESTS_API_URL.default = "http://localhost:3333"
-APIFY_TEST_USER_API_TOKEN.default = "local-actor-runtime-token"
+env.APIFY_INTEGRATION_TESTS_API_URL.default = "http://localhost:3333"
+env.APIFY_TEST_USER_API_TOKEN.default = "local-actor-runtime-token"
 
 [tool.poe.tasks.install-dev]
 shell = "uv sync --all-extras && uv run pre-commit install"
