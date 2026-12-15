@@ -16,9 +16,7 @@ if TYPE_CHECKING:
     from ..conftest import MakeActorFunction
 
 
-@pytest.mark.not_in_runtime(
-    'The key-value store key listing lacks `recordPublicUrl`, which `apify-client` requires.'
-)
+@pytest.mark.not_in_runtime('The key-value store key listing lacks `recordPublicUrl`, which `apify-client` requires.')
 async def test_graceful_abort_crawler(make_actor: MakeActorFunction, apify_client_async: ApifyClientAsync) -> None:
     """A graceful abort persists the crawler statistics, and every handled request has its item pushed exactly once."""
     actor = await make_actor(
