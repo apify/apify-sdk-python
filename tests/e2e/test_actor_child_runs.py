@@ -6,11 +6,10 @@ import itertools
 from datetime import timedelta
 from typing import TYPE_CHECKING
 
-import pytest
-
 from apify_client.errors import ApifyApiError
 
 from .._utils import generate_unique_resource_name, poll_until_condition
+from .conftest import skip_on_actor_runtime
 from apify import Actor
 from apify._child_runs import CHILD_RUNS_KEY, TERMINAL_RUN_STATUSES
 
@@ -716,7 +715,7 @@ async def test_named_task_run_is_reattached_after_reboot(
         await apify_client_async.task(task.id).delete()
 
 
-@pytest.mark.skip_on_actor_runtime(reason='Metamorph is not emulated.')
+@skip_on_actor_runtime('Metamorph is not emulated.')
 async def test_metamorph_target_inherits_child_runs(
     make_actor: MakeActorFunction,
     run_actor: RunActorFunction,

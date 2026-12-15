@@ -2,14 +2,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-import pytest
-
+from .conftest import skip_on_actor_runtime
 from apify import Actor
 
 if TYPE_CHECKING:
     from .conftest import MakeActorFunction, RunActorFunction
 
-pytestmark = pytest.mark.skip_on_actor_runtime(reason='Apify Proxy needs the proxy password of an Apify account.')
+pytestmark = skip_on_actor_runtime('Apify Proxy needs the proxy password of an Apify account.')
 
 
 async def test_create_basic_proxy_configuration(

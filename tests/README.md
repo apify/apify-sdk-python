@@ -97,17 +97,17 @@ The runtime gives a run the CPU share that the platform derives from the run's m
 
 ### Tests the local Actor runtime can't run
 
-The runtime doesn't emulate the whole platform, for example metamorph, multi-tenant Actor Standby, and Apify Proxy. Mark a test that needs such a feature with `skip_on_actor_runtime` and the reason:
+The runtime doesn't emulate the whole platform, for example metamorph, multi-tenant Actor Standby, and Apify Proxy. Decorate a test that needs such a feature with `skip_on_actor_runtime` from `tests/e2e/conftest.py` and the reason:
 
 ```python
-@pytest.mark.skip_on_actor_runtime(reason='Metamorph is not emulated.')
+@skip_on_actor_runtime('Metamorph is not emulated.')
 async def test_actor_metamorphs_into_another_actor(
     make_actor: MakeActorFunction,
     run_actor: RunActorFunction,
 ) -> None: ...
 ```
 
-With `APIFY_E2E_TESTS_ON_ACTOR_RUNTIME=1`, the marked tests are skipped. Without it, the marker has no effect.
+With `APIFY_E2E_TESTS_ON_ACTOR_RUNTIME=1`, these tests are skipped. Without it, the decorator has no effect.
 
 ### E2E test fixtures
 

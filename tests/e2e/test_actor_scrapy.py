@@ -3,15 +3,14 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import pytest
-
 from .._utils import poll_until_condition
+from .conftest import skip_on_actor_runtime
 
 if TYPE_CHECKING:
     from .conftest import MakeActorFunction, RunActorFunction
 
 
-@pytest.mark.skip_on_actor_runtime(reason='Apify Proxy needs the proxy password of an Apify account.')
+@skip_on_actor_runtime('Apify Proxy needs the proxy password of an Apify account.')
 async def test_actor_scrapy_title_spider(
     make_actor: MakeActorFunction,
     run_actor: RunActorFunction,
