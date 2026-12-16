@@ -5,17 +5,17 @@ from apify import Actor
 
 async def main() -> None:
     async with Actor:
-        actor_input = await Actor.get_input() or {}
-        proxy_settings = actor_input.get('proxySettings')
         proxy_cfg = await Actor.create_proxy_configuration(
-            actor_proxy_input=proxy_settings
+            proxy_urls=[
+                'http://proxy-1.com',
+                'http://proxy-2.com',
+            ],
         )
 
         if not proxy_cfg:
             raise RuntimeError('No proxy configuration available.')
 
-        proxy_url = await proxy_cfg.new_url()
-        Actor.log.info(f'Using proxy URL: {proxy_url}')
+        proxy_url = await proxy_cfg.new_url()  # http://proxy-1.com
 
 
 if __name__ == '__main__':

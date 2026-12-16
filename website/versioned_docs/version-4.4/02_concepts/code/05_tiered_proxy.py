@@ -19,7 +19,7 @@ async def main() -> None:
         await proxy_configuration.initialize()
 
         proxy_url = await proxy_configuration.new_url()
-        Actor.log.info(f'Using proxy URL: {proxy_url}')
+        # Pass the URL to your HTTP client.
 
 
 if __name__ == '__main__':
