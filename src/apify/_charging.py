@@ -43,8 +43,14 @@ Allows PPE-aware dataset clients to access the charging manager without needing 
 DEFAULT_DATASET_ITEM_EVENT = 'apify-default-dataset-item'
 """Name of the synthetic event charged for each item pushed to the default dataset."""
 
-CHARGING_STATE_KEY = '__ACTOR_CHARGING_STATE'
+CHARGING_STATE_KEY = 'APIFY_ACTOR_CHARGING_STATE'
 """Key of the default key-value store record that carries the charged event counts across a container restart."""
+
+LEGACY_CHARGING_STATE_KEY = '__ACTOR_CHARGING_STATE'
+"""Key used by older SDK versions, read when `CHARGING_STATE_KEY` has no record.
+
+A metamorph keeps the default key-value store, so the target Actor can find a state written by an older SDK version.
+"""
 
 PricingModel = Literal['PAY_PER_EVENT', 'PRICE_PER_DATASET_ITEM', 'FLAT_PRICE_PER_MONTH', 'FREE']
 """Pricing model for an Actor."""
@@ -304,12 +310,14 @@ class ChargingManagerImplementation(ChargingManager):
         # The platform fills the env var with the counts recorded when the run started, so after a reboot, migration
         # or restart they miss what an earlier container charged. On the platform the counts are therefore also kept
         # in the default key-value store, and the persisted ones take over where they are higher.
+        persistence_enabled = self._is_at_home and self._pricing_model == 'PAY_PER_EVENT' and not self.is_multi_tenant
+        if persistence_enabled:
+            await self._copy_legacy_charging_state()
+
         self._charging_state = RecoverableState(
             default_state=ChargingState(),
             persist_state_key=CHARGING_STATE_KEY,
-            persistence_enabled=(
-                self._is_at_home and self._pricing_model == 'PAY_PER_EVENT' and not self.is_multi_tenant
-            ),
+            persistence_enabled=persistence_enabled,
             persist_state_kvs_factory=KeyValueStore.open,
             logger=logger,
         )
@@ -643,6 +651,16 @@ class ChargingManagerImplementation(ChargingManager):
             charged_event_counts={},
             max_total_charge_usd=Decimal('inf'),
         )
+
+    async def _copy_legacy_charging_state(self) -> None:
+        """Copy the charging state from the legacy key to the current one when the current key has no record."""
+        key_value_store = await KeyValueStore.open()
+        if await key_value_store.get_value(CHARGING_STATE_KEY) is not None:
+            return
+
+        legacy_state = await key_value_store.get_value(LEGACY_CHARGING_STATE_KEY)
+        if legacy_state is not None:
+            await key_value_store.set_value(CHARGING_STATE_KEY, legacy_state)
 
     async def _charge_server_request(
         self,
