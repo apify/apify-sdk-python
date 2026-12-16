@@ -26,6 +26,7 @@ All notable changes to this project will be documented in this file.
 - Wait for child run starts before reboot, metamorph or exit ([#1272](https://github.com/apify/apify-sdk-python/pull/1272)) ([0fab0d3](https://github.com/apify/apify-sdk-python/commit/0fab0d3c08b89d2c48c4fc5617dde62f47ae891e)) by [@vdusek](https://github.com/vdusek), closes [#1127](https://github.com/apify/apify-sdk-python/issues/1127)
 - Correct the Actor input type of `run_input` ([#1298](https://github.com/apify/apify-sdk-python/pull/1298)) ([84aee66](https://github.com/apify/apify-sdk-python/commit/84aee66443d349fee037655c368b2970cb48a480)) by [@vdusek](https://github.com/vdusek)
 - Use `since` instead of deprecated `from_start` for run logs ([#1318](https://github.com/apify/apify-sdk-python/pull/1318)) ([c75e84c](https://github.com/apify/apify-sdk-python/commit/c75e84ca0edcbe7beccbdf6eb40f3ef48682424c)) by [@vdusek](https://github.com/vdusek)
+- Redirect the missed log lines of a reattached child run ([#1319](https://github.com/apify/apify-sdk-python/pull/1319)) ([001684c](https://github.com/apify/apify-sdk-python/commit/001684cccc7dff6a6a9df448b58cbe4c8dd892cd)) by [@Pijukatel](https://github.com/Pijukatel)
 
 <!-- git-cliff-unreleased-end -->
 
