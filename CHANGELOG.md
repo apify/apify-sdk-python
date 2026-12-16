@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 <!-- git-cliff-unreleased-start -->
 
+## 4.4.1 - **not yet released**
+
 <!-- git-cliff-unreleased-end -->
 
 ## [4.4.0](https://github.com/apify/apify-sdk-python/releases/tag/v4.4.0) (2026-12-16)
