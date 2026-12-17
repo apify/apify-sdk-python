@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import itertools
 import logging
+import os
 from datetime import timedelta
 from typing import TYPE_CHECKING
 
@@ -18,8 +19,6 @@ from apify._consts import ApifyEnvVars
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
-
-    import pytest
 
     from apify_client import ApifyClientAsync
 
@@ -856,6 +855,10 @@ async def test_child_run_log_redirect_continues_in_the_next_parent_process(
     child_actor_id = child_actor.resource_id
     assert child_actor_id is not None
     monkeypatch.setenv(ApifyEnvVars.TOKEN, apify_token)
+    # The parent talks to the API the tests run against.
+    api_url = os.getenv('APIFY_INTEGRATION_TESTS_API_URL')
+    if api_url is not None:
+        monkeypatch.setenv(ApifyEnvVars.API_BASE_URL, api_url)
     redirect_logger = logging.getLogger('child-run-log')
     caplog.set_level(logging.DEBUG, logger=redirect_logger.name)
     phase_lines = [
