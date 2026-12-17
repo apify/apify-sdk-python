@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "apify"
-version = "4.3.1"
+version = "4.4.1"
 description = "Apify SDK for Python"
 authors = [{ name = "Apify Technologies s.r.o.", email = "support@apify.com" }]
 license = "Apache-2.0"
@@ -167,6 +167,7 @@ indent-style = "space"
     "TRY301",  # Abstract `raise` to an inner function
     "PLR2004", # Magic value used in comparison, consider replacing `{value}` with a constant variable
     "PLW0603", # Using the global statement to update `{name}` is discouraged
+    "S101",    # Use of assert detected
 ]
 "**/docs/**/scrapy_project/**" = [
     # Local imports are mixed up with the Apify SDK.
