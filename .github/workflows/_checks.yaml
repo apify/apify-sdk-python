@@ -303,22 +303,22 @@ jobs:
     if: inputs.run_tests && github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     outputs:
-      changed: ${{ steps.changed-files.outputs.any_changed }}
+      changed: ${{ steps.changed-files.outputs.changed }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
         with:
-          fetch-depth: 0
+          fetch-depth: 2
 
-      - name: Get changed files that affect the E2E tests on the Actor runtime
+      # The checkout is the merge commit of the pull request, whose first parent is the base branch.
+      - name: Check whether the pull request changes files that affect the E2E tests on the Actor runtime
         id: changed-files
-        uses: tj-actions/changed-files@v47.0.6
-        with:
-          files: |
-            .github/workflows/_checks.yaml
-            pyproject.toml
-            tests/e2e/**
-          separator: "\n"
+        run: |
+          if git diff --quiet HEAD^1 HEAD -- .github/workflows/_checks.yaml pyproject.toml tests/e2e; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
 
   e2e_tests_actor_runtime:
     name: E2E tests on Actor runtime (${{ matrix.python-version }}, ${{ matrix.os }})
