@@ -1099,7 +1099,13 @@ def test_checksum_leaves_out_input_not_sent_as_json(
     assert 'The input of child run "scrape-eu" is not JSON' in caplog.text
 
 
-@pytest.mark.parametrize('content_type', ['text/plain', 'application/octet-stream'])
+@pytest.mark.parametrize(
+    'content_type',
+    [
+        pytest.param('text/plain', id='text'),
+        pytest.param('application/octet-stream', id='binary'),
+    ],
+)
 @pytest.mark.parametrize(
     'require_json_input',
     [
