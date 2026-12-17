@@ -377,7 +377,8 @@ jobs:
 
       - name: Start the local Actor runtime
         run: |
-          apify runtime install
+          # Pinned, so that a release of the runtime can't break the job without a change in this repository.
+          apify runtime install apify/actor-runtime:v0.1.5
           apify runtime start --detach
 
       - name: Run E2E tests
