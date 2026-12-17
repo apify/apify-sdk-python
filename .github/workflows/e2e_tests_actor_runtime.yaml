@@ -1,0 +1,75 @@
+name: E2E tests on Actor runtime
+
+on:
+  # Runs when invoked by another workflow.
+  workflow_call:
+
+  # Runs every day at 03:00 UTC, so that a change on master that breaks the tests on the Actor runtime shows up
+  # without waiting for a pull request that runs them.
+  schedule:
+    - cron: 0 3 * * *
+
+  # Runs when manually triggered from the GitHub UI.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: 24
+
+jobs:
+  e2e_tests_actor_runtime:
+    name: E2E tests on Actor runtime (${{ matrix.python-version }}, ${{ matrix.os }})
+
+    strategy:
+      matrix:
+        os: [ubuntu-latest]
+        python-version: ["3.11", "3.15"]
+
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+
+    env:
+      TESTS_CONCURRENCY: "16"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Set up Node
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          check-latest: true
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Set up uv package manager
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install Python dependencies
+        run: uv run poe install-dev
+
+      - name: Install Apify CLI
+        run: |
+          npm install --global apify-cli@latest
+          apify --version
+
+      - name: Start the local Actor runtime
+        run: |
+          # Pinned, so that a release of the runtime can't break the job without a change in this repository.
+          apify runtime install apify/actor-runtime:v0.1.5
+          apify runtime start --detach
+
+      - name: Run E2E tests
+        run: uv run poe e2e-tests-actor-runtime
+
+      - name: Print the Actor runtime log
+        if: failure()
+        run: docker logs --tail 500 apify-actor-runtime

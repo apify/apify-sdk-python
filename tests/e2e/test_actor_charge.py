@@ -4,6 +4,7 @@ from decimal import Decimal
 from functools import partial
 from typing import TYPE_CHECKING
 
+import pytest
 import pytest_asyncio
 
 from crawlee._utils.crypto import crypto_random_object_id
@@ -80,7 +81,6 @@ async def ppe_push_data_actor(
 @pytest_asyncio.fixture(scope='module', loop_scope='module')
 async def ppe_actor_build(make_actor: MakeActorFunction) -> str:
     async def main() -> None:
-        import asyncio
         from dataclasses import asdict
 
         async with Actor:
@@ -89,12 +89,6 @@ async def ppe_actor_build(make_actor: MakeActorFunction) -> str:
                 count=4,
             )
             Actor.log.info('Charged', extra=asdict(charge_result))
-
-            # When the charge limit is reached, the platform auto-aborts this run. A background daemon enforces the
-            # limit, usually within seconds but sometimes far later. Give the abort time to arrive, but exit on our
-            # own afterwards, so a slow daemon can't hold the run until its timeout.
-            if charge_result.event_charge_limit_reached:
-                await asyncio.sleep(60)
 
     actor_client = await make_actor('ppe', main_func=main)
 
@@ -152,6 +146,7 @@ async def test_actor_charge_basic(
     assert run.charged_event_counts == {'foobar': 4}
 
 
+@pytest.mark.not_in_runtime("The event charges of an Actor owner's own run count toward the charge limit there.")
 async def test_actor_charge_limit(
     ppe_actor: ActorClientAsync,
     run_actor: RunActorFunction,
@@ -159,13 +154,12 @@ async def test_actor_charge_limit(
 ) -> None:
     run = await run_actor(ppe_actor, max_total_charge_usd=Decimal('0.2'))
 
-    # The Actor charges 4 events and the budget covers 2. The SDK sends all 4 to the platform, which bills only the
-    # 2 within the budget and auto-aborts the run. The Actor waits for the abort (see `ppe_actor_build`), so the run
-    # usually ends as ABORTED, or as SUCCEEDED when the platform enforces the limit late.
-    assert run.status in ('ABORTED', 'SUCCEEDED')
+    # The Actor charges 4 events and the budget covers 2. The SDK sends all 4 to the platform. The test account owns
+    # the Actor, and the platform doesn't count the event charges of an Actor owner's own run toward the charge
+    # limit, so it neither bills them nor aborts the run.
+    assert run.status == 'SUCCEEDED'
 
-    # Refetch until the charged event counts propagate on the platform. The billed counts can't be checked here: the
-    # test account owns the Actor, and the platform doesn't bill an Actor's owner for its own runs.
+    # Refetch until the charged event counts propagate on the platform.
     run = await poll_until_condition(
         partial(_get_run, apify_client_async, run.id),
         lambda r: r.charged_event_counts == {'foobar': 4},
@@ -203,6 +197,7 @@ async def test_actor_push_data_charges_both_events(
     assert run.charged_event_counts == expected_counts
 
 
+@pytest.mark.not_in_runtime("The event charges of an Actor owner's own run count toward the charge limit there.")
 async def test_actor_push_data_combined_budget_limit(
     ppe_push_data_actor: ActorClientAsync,
     run_actor: RunActorFunction,
@@ -233,6 +228,7 @@ async def test_actor_push_data_combined_budget_limit(
     assert run.charged_event_counts == expected_counts
 
 
+@pytest.mark.not_in_runtime('Multi-tenant Actor Standby is not emulated.')
 async def test_actor_charge_in_multi_tenant_standby_run(
     make_actor: MakeActorFunction,
     apify_client_async: ApifyClientAsync,

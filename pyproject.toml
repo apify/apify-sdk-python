@@ -202,6 +202,9 @@ max-branches = 18
 addopts = "-r a --verbose --dist worksteal"
 asyncio_default_fixture_loop_scope = "function"
 asyncio_mode = "auto"
+markers = [
+    "not_in_runtime(reason): the E2E test cannot run against the local Actor runtime",
+]
 timeout = 1800
 
 [tool.ty.environment]
@@ -263,6 +266,12 @@ integration-tests-cov = { cmd = "uv run pytest --numprocesses=${TESTS_CONCURRENC
 e2e-tests = { cmd = "uv run pytest --numprocesses=${TESTS_CONCURRENCY:-auto} tests/e2e", help = "Run E2E tests" }
 e2e-tests-cov = { cmd = "uv run pytest --numprocesses=${TESTS_CONCURRENCY:-auto} --cov=src/apify --cov-report=xml:coverage-e2e.xml tests/e2e", help = "Run E2E tests with an XML coverage report" }
 check-code = { sequence = ["lint", "type-check", "unit-tests"], help = "Run lint, type check, and unit tests" }
+
+[tool.poe.tasks.e2e-tests-actor-runtime]
+cmd = "uv run pytest --numprocesses=${TESTS_CONCURRENCY:-auto} -m 'not not_in_runtime' tests/e2e"
+help = "Run E2E tests against the local Actor runtime"
+env.APIFY_INTEGRATION_TESTS_API_URL.default = "http://localhost:3333"
+env.APIFY_TEST_USER_API_TOKEN.default = "local-actor-runtime-token"
 
 [tool.poe.tasks.install-dev]
 shell = "uv sync --all-extras && uv run pre-commit install"

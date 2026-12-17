@@ -339,7 +339,7 @@ def make_actor(
         actor_client = apify_client.actor(actor_id)
         actor = actor_client.get()
 
-        if actor is not None and actor.pricing_infos is not None:
+        if actor is not None and actor.pricing_infos:
             # Convert Pydantic models to dicts before mixing with plain dict
             existing_pricing_infos = [pi.model_dump(by_alias=True, exclude_none=True) for pi in actor.pricing_infos]
             # The API requires the new record to start strictly after all existing records.

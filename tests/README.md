@@ -4,9 +4,9 @@ The tests have three levels:
 
 - [Unit tests](#unit-tests) (`tests/unit`) mock the Apify API and need no credentials.
 - [Integration tests](#integration-tests) (`tests/integration`) call the real Apify API without deploying Actors.
-- [E2E tests](#e2e-tests) (`tests/e2e`) build and run Actors on the Apify platform.
+- [E2E tests](#e2e-tests) (`tests/e2e`) build and run Actors on the Apify platform or on the local Actor runtime.
 
-Use the lowest level that can test what you need. Integration tests run faster than E2E tests and you can debug them locally, so write an E2E test only when the test needs an Actor built and running on the platform.
+Use the lowest level that can test what you need. Integration tests run faster than E2E tests and you can debug them locally, so write an E2E test only when the test needs an Actor built and running.
 
 ## Fixtures shared by several levels
 
@@ -66,9 +66,11 @@ To run them against a different environment, also set `APIFY_INTEGRATION_TESTS_A
 
 ## E2E tests
 
-E2E tests build Actors that use the SDK and run them on the Apify platform. Building and deploying the Actors makes them the slowest level.
+E2E tests build Actors that use the SDK and run them. Building the Actors makes them the slowest level.
 
-### Running E2E tests
+The tests run on the Apify platform or against the [local Actor runtime](https://docs.apify.com/actors/development/test-and-debug/actor-runtime), a local Apify platform in a single container. CI runs them on the platform. A pull request from a fork can't read the API token, so CI runs its E2E tests against the runtime. CI does the same for a pull request that changes the CI workflows, `pyproject.toml`, `tests/_utils.py`, or `tests/e2e`, and once a day on master.
+
+### Running E2E tests on the Apify platform
 
 ```bash
 export APIFY_TEST_USER_API_TOKEN=<your-token>
@@ -77,9 +79,37 @@ uv run poe e2e-tests
 
 To run them against a different environment, also set `APIFY_INTEGRATION_TESTS_API_URL`.
 
+### Running E2E tests on the local Actor runtime
+
+You need Docker or Podman and the [Apify CLI](https://docs.apify.com/cli).
+
+```bash
+apify runtime install
+apify runtime start --detach
+uv run poe e2e-tests-actor-runtime
+```
+
+The task needs no token. If the runtime listens on another port, set `APIFY_INTEGRATION_TESTS_API_URL`.
+
+The runtime gives a run the CPU share that the platform derives from the run's memory. A test Actor with the default 256 MB gets 1/16 of a CPU core, so it starts slowly.
+
+### Tests the local Actor runtime can't run
+
+The runtime doesn't emulate the whole platform. See [what it leaves out](https://github.com/apify/actor-runtime/blob/master/requirements/unsupported.md). Mark a test that needs such a feature with `not_in_runtime` and the reason:
+
+```python
+@pytest.mark.not_in_runtime('Metamorph is not emulated.')
+async def test_actor_metamorphs_into_another_actor(
+    make_actor: MakeActorFunction,
+    run_actor: RunActorFunction,
+) -> None: ...
+```
+
+The `e2e-tests-actor-runtime` task deselects the marked tests. Elsewhere, the marker has no effect.
+
 ### E2E test fixtures
 
-- `make_actor`: creates a temporary Actor on the platform and builds it, retrying a failed build once. The Actor is deleted after the test.
+- `make_actor`: creates a temporary Actor and builds it, retrying a failed build once. The Actor is deleted after the test.
 - `run_actor`: starts an Actor run and waits up to 10 minutes for it to finish.
 
 ### How test Actors are built

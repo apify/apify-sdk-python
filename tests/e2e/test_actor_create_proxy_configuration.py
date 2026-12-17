@@ -2,10 +2,14 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import pytest
+
 from apify import Actor
 
 if TYPE_CHECKING:
     from .conftest import MakeActorFunction, RunActorFunction
+
+pytestmark = pytest.mark.not_in_runtime('Apify Proxy needs the proxy password of an Apify account.')
 
 
 async def test_create_basic_proxy_configuration(

@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING
 
 from apify import Actor
 
 if TYPE_CHECKING:
     from .conftest import MakeActorFunction, RunActorFunction
+
+_ANSI_ESCAPE_CODE_PATTERN = re.compile(r'\x1b\[[0-9;]*m')
 
 
 async def test_actor_logging(
@@ -47,6 +50,9 @@ async def test_actor_logging(
 
     run_log = await actor.last_run().log().get()
     assert run_log is not None
+
+    # The Apify platform removes the ANSI escape codes from the log, while the local Actor runtime keeps them.
+    run_log = _ANSI_ESCAPE_CODE_PATTERN.sub('', run_log)
 
     run_log_lines = run_log.splitlines()
 
