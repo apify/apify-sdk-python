@@ -314,18 +314,20 @@ jobs:
       - name: Check whether the pull request changes files that affect the E2E tests on the Actor runtime
         id: changed-files
         run: |
-          if git diff --quiet HEAD^1 HEAD -- .github/workflows/_checks.yaml pyproject.toml tests/e2e; then
+          if git diff --quiet HEAD^1 HEAD -- \
+            .github/workflows/_checks.yaml .github/workflows/e2e_tests_actor_runtime.yaml \
+            pyproject.toml tests/_utils.py tests/e2e; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
 
   e2e_tests_actor_runtime:
-    name: E2E tests on Actor runtime (${{ matrix.python-version }}, ${{ matrix.os }})
+    name: E2E tests on Actor runtime
 
     # Pull requests from forks can't read the Apify API token, so their E2E tests run against the local Actor
-    # runtime. A pull request that changes this workflow, `pyproject.toml`, or the E2E tests runs them too, so that
-    # this job gets tested.
+    # runtime. A pull request that changes the files the runtime tests depend on most runs them too. The workflow
+    # also runs daily on its own.
     needs: [actor_runtime_tests_change_check]
     if: >-
       ${{
@@ -335,58 +337,7 @@ jobs:
           needs.actor_runtime_tests_change_check.outputs.changed == 'true'
         )
       }}
-
-    strategy:
-      matrix:
-        os: [ubuntu-latest]
-        python-version: ["3.11", "3.15"]
-
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-
-    env:
-      TESTS_CONCURRENCY: "16"
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7.0.1
-
-      - name: Set up Node
-        uses: actions/setup-node@v7.2.0
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          check-latest: true
-
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v7.1.0
-        with:
-          python-version: ${{ matrix.python-version }}
-
-      - name: Set up uv package manager
-        uses: astral-sh/setup-uv@v10.4.2
-        with:
-          python-version: ${{ matrix.python-version }}
-
-      - name: Install Python dependencies
-        run: uv run poe install-dev
-
-      - name: Install Apify CLI
-        run: |
-          npm install --global apify-cli@latest
-          apify --version
-
-      - name: Start the local Actor runtime
-        run: |
-          # Pinned, so that a release of the runtime can't break the job without a change in this repository.
-          apify runtime install apify/actor-runtime:v0.1.5
-          apify runtime start --detach
-
-      - name: Run E2E tests
-        run: uv run poe e2e-tests-actor-runtime
-
-      - name: Print the Actor runtime log
-        if: failure()
-        run: docker logs --tail 500 apify-actor-runtime
+    uses: ./.github/workflows/e2e_tests_actor_runtime.yaml
 
   package_check:
     name: Package check

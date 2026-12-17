@@ -13,6 +13,7 @@ import pytest
 from apify_client.errors import ApifyApiError
 
 from .._utils import generate_unique_resource_name, poll_until_condition
+from .conftest import _API_URL_ENV_VAR
 from apify import Actor
 from apify._child_runs import CHILD_RUNS_KEY, TERMINAL_RUN_STATUSES
 from apify._consts import ApifyEnvVars
@@ -856,7 +857,7 @@ async def test_child_run_log_redirect_continues_in_the_next_parent_process(
     assert child_actor_id is not None
     monkeypatch.setenv(ApifyEnvVars.TOKEN, apify_token)
     # The parent talks to the API the tests run against.
-    api_url = os.getenv('APIFY_INTEGRATION_TESTS_API_URL')
+    api_url = os.getenv(_API_URL_ENV_VAR)
     if api_url is not None:
         monkeypatch.setenv(ApifyEnvVars.API_BASE_URL, api_url)
     redirect_logger = logging.getLogger('child-run-log')

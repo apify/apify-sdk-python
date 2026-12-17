@@ -68,7 +68,7 @@ To run them against a different environment, also set `APIFY_INTEGRATION_TESTS_A
 
 E2E tests build Actors that use the SDK and run them. Building the Actors makes them the slowest level.
 
-The tests run on the Apify platform or against the [local Actor runtime](https://docs.apify.com/actors/development/test-and-debug/actor-runtime), a local Apify platform in a single container. CI runs them on the platform. A pull request from a fork can't read the API token, so CI runs its E2E tests against the runtime. CI does the same for a pull request that changes the `_checks.yaml` workflow, `pyproject.toml`, or `tests/e2e`, to test that job.
+The tests run on the Apify platform or against the [local Actor runtime](https://docs.apify.com/actors/development/test-and-debug/actor-runtime), a local Apify platform in a single container. CI runs them on the platform. A pull request from a fork can't read the API token, so CI runs its E2E tests against the runtime. CI does the same for a pull request that changes the CI workflows, `pyproject.toml`, `tests/_utils.py`, or `tests/e2e`, and once a day on master.
 
 ### Running E2E tests on the Apify platform
 
@@ -109,7 +109,7 @@ The `e2e-tests-actor-runtime` task deselects the marked tests. Elsewhere, the ma
 
 ### E2E test fixtures
 
-- `make_actor`: creates a temporary Actor on the platform and builds it, retrying a failed build once. The Actor is deleted after the test.
+- `make_actor`: creates a temporary Actor and builds it, retrying a failed build once. The Actor is deleted after the test.
 - `run_actor`: starts an Actor run and waits up to 10 minutes for it to finish.
 
 ### How test Actors are built

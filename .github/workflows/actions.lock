@@ -13,6 +13,11 @@ workflows:
         - 'crate-ci/typos@v1.52.2'
         - 'rhysd/actionlint@v1.7.12'
         - 'tj-actions/changed-files@v47.0.6'
+    '.github/workflows/e2e_tests_actor_runtime.yaml':
+        - 'actions/checkout@v7.0.1'
+        - 'actions/setup-node@v7.2.0'
+        - 'actions/setup-python@v7.1.0'
+        - 'astral-sh/setup-uv@v10.4.2'
     '.github/workflows/factory_review.yaml':
         - 'apify/actions@v1.10.0'
     '.github/workflows/manual_release_beta.yaml':
