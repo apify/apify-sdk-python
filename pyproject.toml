@@ -203,6 +203,13 @@ addopts = "-r a --verbose --dist worksteal"
 asyncio_default_fixture_loop_scope = "function"
 asyncio_mode = "auto"
 timeout = 1800
+# Fail on deprecation warnings, so the tests catch a deprecated API of Crawlee, the API client, or Scrapy that the SDK
+# still calls.
+filterwarnings = [
+    "error::DeprecationWarning",
+    "error::PendingDeprecationWarning",
+    "error::scrapy.exceptions.ScrapyDeprecationWarning",
+]
 
 [tool.ty.environment]
 python-version = "3.11"
@@ -233,8 +240,11 @@ include = [
 [tool.ty.overrides.rules]
 incompatible-mutable-override = "ignore"
 
+[tool.coverage.run]
+branch = true
+
 [tool.coverage.report]
-exclude_lines = ["pragma: no cover", "if TYPE_CHECKING:", "assert_never()"]
+exclude_lines = ["pragma: no cover", "if TYPE_CHECKING:", "assert_never()", "@overload"]
 
 [tool.ipdb]
 context = 7
@@ -261,7 +271,6 @@ unit-tests-cov = { cmd = "uv run pytest --numprocesses=${TESTS_CONCURRENCY:-auto
 integration-tests = { cmd = "uv run pytest --numprocesses=${TESTS_CONCURRENCY:-auto} tests/integration", help = "Run integration tests" }
 integration-tests-cov = { cmd = "uv run pytest --numprocesses=${TESTS_CONCURRENCY:-auto} --cov=src/apify --cov-report=xml:coverage-integration.xml tests/integration", help = "Run integration tests with an XML coverage report" }
 e2e-tests = { cmd = "uv run pytest --numprocesses=${TESTS_CONCURRENCY:-auto} tests/e2e", help = "Run E2E tests" }
-e2e-tests-cov = { cmd = "uv run pytest --numprocesses=${TESTS_CONCURRENCY:-auto} --cov=src/apify --cov-report=xml:coverage-e2e.xml tests/e2e", help = "Run E2E tests with an XML coverage report" }
 check-code = { sequence = ["lint", "type-check", "unit-tests"], help = "Run lint, type check, and unit tests" }
 
 [tool.poe.tasks.install-dev]

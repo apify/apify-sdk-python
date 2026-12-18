@@ -77,6 +77,8 @@ uv run poe e2e-tests
 
 To run them against a different environment, also set `APIFY_INTEGRATION_TESTS_API_URL`.
 
+E2E tests don't collect coverage. The SDK code they test runs inside the Actor on the platform, and coverage measures only the local pytest process. To get coverage for a feature, test it at the unit or integration level.
+
 ### E2E test fixtures
 
 - `make_actor`: creates a temporary Actor on the platform and builds it, retrying a failed build once. The Actor is deleted after the test.
