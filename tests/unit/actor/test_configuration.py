@@ -431,3 +431,17 @@ def test_typed_env_var_empty_string_falls_back_to_default(
     monkeypatch.setenv(env_var, '')
     config = ApifyConfiguration()
     assert getattr(config, attr) == expected
+
+
+@pytest.mark.parametrize(
+    ('env_var', 'attr'),
+    [
+        pytest.param('ACTOR_BUILD_TAGS', 'actor_build_tags', id='build-tags'),
+        pytest.param('ACTOR_TASK_ID', 'actor_task_id', id='task-id'),
+    ],
+)
+def test_empty_string_env_var_is_read_as_unset(monkeypatch: pytest.MonkeyPatch, env_var: str, attr: str) -> None:
+    """An env var set to '' is read as unset, so the field gets its `None` default."""
+    monkeypatch.setenv(env_var, '')
+    config = ApifyConfiguration()
+    assert getattr(config, attr) is None

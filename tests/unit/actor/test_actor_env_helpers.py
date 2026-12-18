@@ -167,13 +167,14 @@ async def test_get_env_with_randomized_env_vars(monkeypatch: pytest.MonkeyPatch,
 
         list_get_env_var = list_env_var.name.lower()
         expected_value_count = random.randint(0, len(available_values))
-        expected_get_env[list_get_env_var] = random.sample(available_values, expected_value_count)
-        monkeypatch.setenv(list_env_var, ','.join(expected_get_env[list_get_env_var]))
+        values = random.sample(available_values, expected_value_count)
+        monkeypatch.setenv(list_env_var, ','.join(values))
+        # An empty env var counts as unset, so an empty list gives `None`, the same as a missing env var.
+        expected_get_env[list_get_env_var] = values or None
 
         # Test behavior with missing env var in case of empty list
         if expected_value_count == 0 and random.random() < 0.5:
             monkeypatch.delenv(list_env_var)
-            expected_get_env[list_get_env_var] = None
 
     # We need this override so that the actor doesn't fail when connecting to the platform events websocket
     monkeypatch.delenv(ActorEnvVars.EVENTS_WEBSOCKET_URL)
