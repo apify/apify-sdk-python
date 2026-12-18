@@ -422,26 +422,24 @@ def test_actor_storage_json_env_var(monkeypatch: pytest.MonkeyPatch) -> None:
         pytest.param('ACTOR_MAX_PAID_DATASET_ITEMS', 'max_paid_dataset_items', None, id='max-paid-dataset-items'),
         pytest.param('ACTOR_MAX_TOTAL_CHARGE_USD', 'max_total_charge_usd', None, id='max-total-charge-usd'),
         pytest.param('APIFY_USER_IS_PAYING', 'user_is_paying', False, id='user-is-paying'),
+        pytest.param('APIFY_IS_AT_HOME', 'is_at_home', False, id='is-at-home'),
+        pytest.param('APIFY_PROXY_PORT', 'proxy_port', 8000, id='proxy-port'),
+        pytest.param('ACTOR_BUILD_TAGS', 'actor_build_tags', None, id='build-tags'),
+        pytest.param('ACTOR_TASK_ID', 'actor_task_id', None, id='task-id'),
     ],
 )
-def test_typed_env_var_empty_string_falls_back_to_default(
+def test_empty_string_env_var_falls_back_to_default(
     monkeypatch: pytest.MonkeyPatch, env_var: str, attr: str, expected: object
 ) -> None:
-    """Platform may set a typed env var to '' instead of leaving it unset; that must not crash `Actor.init()`."""
+    """An env var set to '' is read as unset, so the field gets its default."""
     monkeypatch.setenv(env_var, '')
     config = ApifyConfiguration()
     assert getattr(config, attr) == expected
 
 
-@pytest.mark.parametrize(
-    ('env_var', 'attr'),
-    [
-        pytest.param('ACTOR_BUILD_TAGS', 'actor_build_tags', id='build-tags'),
-        pytest.param('ACTOR_TASK_ID', 'actor_task_id', id='task-id'),
-    ],
-)
-def test_empty_string_env_var_is_read_as_unset(monkeypatch: pytest.MonkeyPatch, env_var: str, attr: str) -> None:
-    """An env var set to '' is read as unset, so the field gets its `None` default."""
-    monkeypatch.setenv(env_var, '')
+def test_empty_env_var_falls_through_to_next_alias(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An empty env var does not hide a later alias that is set."""
+    monkeypatch.setenv('ACTOR_DEFAULT_DATASET_ID', '')
+    monkeypatch.setenv('APIFY_DEFAULT_DATASET_ID', 'dataset-id')
     config = ApifyConfiguration()
-    assert getattr(config, attr) is None
+    assert config.default_dataset_id == 'dataset-id'
