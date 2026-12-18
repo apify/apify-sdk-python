@@ -204,7 +204,7 @@ asyncio_default_fixture_loop_scope = "function"
 asyncio_mode = "auto"
 timeout = 1800
 # Fail on deprecation warnings, so the tests catch a deprecated API of Crawlee, the API client, or Scrapy that the SDK
-# still calls.
+# calls.
 filterwarnings = [
     "error::DeprecationWarning",
     "error::PendingDeprecationWarning",
