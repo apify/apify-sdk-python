@@ -16,7 +16,7 @@ from apify.scrapy import _detection, run_scrapy_actor
 
 @pytest.fixture
 def react(monkeypatch: pytest.MonkeyPatch) -> Mock:
-    """Replace Twisted's `react`, so no reactor starts and the process does not exit."""
+    """Replace Twisted's `react`, so no reactor starts, and restore the detection flag that `run_scrapy_actor` sets."""
     react = Mock()
     monkeypatch.setattr(twisted.internet.task, 'react', react)
     monkeypatch.setattr(_detection, '_running_in_scrapy', False)

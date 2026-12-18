@@ -18,13 +18,15 @@ from scrapy.http import HtmlResponse
 from scrapy.settings import Settings
 from scrapy.utils.test import get_crawler
 
+from tests.unit.scrapy._helpers import failing_run_coro
+
 from apify.scrapy._async_thread import AsyncThread
 from apify.scrapy.extensions._httpcache import ApifyCacheStorage, from_gzip, get_kvs_name, read_gzip_time, to_gzip
 from apify.storage_clients import ApifyStorageClient
 from apify.storages import KeyValueStore
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable, Coroutine, Iterator
+    from collections.abc import AsyncIterator, Callable, Iterator
 
 FIXTURE_DICT = {'name': 'Alice'}
 
@@ -398,20 +400,9 @@ class DummySpider(Spider):
     name = 'dummy_spider'
 
 
-def _make_spider(settings: dict[str, Any] | None = None) -> DummySpider:
+def _make_spider() -> DummySpider:
     """Create a spider bound to a real crawler, which provides Scrapy's request fingerprinter."""
-    crawler = get_crawler(DummySpider, settings_dict=settings)
-    return DummySpider.from_crawler(crawler)
-
-
-def _failing_run_coro(error: BaseException) -> Callable[..., Any]:
-    """Build a `run_coro` side effect that closes the coroutine it is given and raises `error`."""
-
-    def run_coro(coro: Coroutine, *_args: Any, **_kwargs: Any) -> Any:
-        coro.close()
-        raise error
-
-    return run_coro
+    return DummySpider.from_crawler(get_crawler(DummySpider))
 
 
 @pytest.fixture
@@ -481,7 +472,7 @@ def test_open_spider_keeps_original_error_when_closing_thread_fails(
 ) -> None:
     """A failure to close the thread after a failed open is logged, and the open error is what propagates."""
     async_thread = Mock(spec=AsyncThread)
-    async_thread.run_coro.side_effect = _failing_run_coro(RuntimeError('open boom'))
+    async_thread.run_coro.side_effect = failing_run_coro(RuntimeError('open boom'))
     async_thread.close.side_effect = RuntimeError('close boom')
     monkeypatch.setattr('apify.scrapy.extensions._httpcache.AsyncThread', Mock(return_value=async_thread))
     storage = ApifyCacheStorage(Settings())

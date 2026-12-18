@@ -13,6 +13,8 @@ from scrapy import Request, Spider
 from scrapy.crawler import Crawler
 from scrapy.settings import Settings
 
+from tests.unit.scrapy._helpers import failing_run_coro
+
 from apify import Event, EventMigratingData
 from apify import Request as ApifyRequest
 from apify.scrapy._async_thread import AsyncThread
@@ -714,16 +716,6 @@ async def test_close_ends_the_migration_settling(
 
     rq.mark_request_as_handled.assert_not_called()
     rq.reclaim_request.assert_called_once_with(APIFY_REQUESTS[0])
-
-
-def failing_run_coro(error: BaseException) -> Callable[..., Any]:
-    """Build an `AsyncThread.run_coro` side effect that closes the coroutine it is given and raises `error`."""
-
-    def run_coro(coro: Coroutine, *_args: Any, **_kwargs: Any) -> Any:
-        coro.close()
-        raise error
-
-    return run_coro
 
 
 def test_open_on_the_platform_opens_the_rq_through_the_apify_storage_client(
