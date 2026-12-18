@@ -182,8 +182,8 @@ importers:
         specifier: ^1.0.300
         version: 1.0.300(459f6bf5dde86f032acbaaa5fcf9201c)
       '@apify/docusaurus-plugin-typedoc-api':
-        specifier: ^5.1.16
-        version: 5.1.16(12a1076256b102d6e788f180a1c76c44)
+        specifier: ^5.1.17
+        version: 5.1.17(12a1076256b102d6e788f180a1c76c44)
       '@docusaurus/core':
         specifier: ^3.10.2
         version: 3.10.2(@docusaurus/faster@3.10.2(@docusaurus/types@3.10.2(@swc/core@1.16.30)(@swc/html@1.16.30)(clean-css@5.3.3)(cssnano@6.1.2(postcss@8.5.35))(csso@5.0.5)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.35)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@8.1.1)(svgo@3.3.5))(clean-css@5.3.3)(cssnano@6.1.2(postcss@8.5.35))(csso@5.0.5)(html-minifier-terser@7.2.0)(postcss@8.5.35)(svgo@3.3.5))(@mdx-js/react@3.1.1(@types/react@19.3.3)(react@19.3.1))(@rspack/core@1.7.12)(@swc/core@1.16.30)(@swc/html@1.16.30)(clean-css@5.3.3)(cssnano@6.1.2(postcss@8.5.35))(csso@5.0.5)(debug@4.4.3(supports-color@8.1.1))(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.35)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@8.1.1)(svgo@3.3.5)(typescript@6.0.3)
@@ -471,8 +471,8 @@ packages:
       react: '*'
       react-dom: '*'
 
-  '@apify/docusaurus-plugin-typedoc-api@5.1.16':
-    resolution: {integrity: sha512-zAKTwPpXq03lvNGfw3BE6SyyVUFyzkht15YUYki15Znm25h6Tpk2/n/tphgSPooYqMo8Sh0c7ljhCsDDpkT9NQ==}
+  '@apify/docusaurus-plugin-typedoc-api@5.1.17':
+    resolution: {integrity: sha512-nNXeokwuYdFb9UinyBi0l+08vdRGOU1sMMiOQQ3NqEOelwA9qS3kuVMgYyOLcfqdsLYfg97q22XxQfnBqB6AoA==}
     engines: {node: '>=16.12.0'}
     peerDependencies:
       '@docusaurus/core': ^3.8.1
@@ -8304,7 +8304,7 @@ snapshots:
       - webpack
       - webpack-cli
 
-  '@apify/docusaurus-plugin-typedoc-api@5.1.16(12a1076256b102d6e788f180a1c76c44)':
+  '@apify/docusaurus-plugin-typedoc-api@5.1.17(12a1076256b102d6e788f180a1c76c44)':
     dependencies:
       '@docusaurus/core': 3.10.2(@docusaurus/faster@3.10.2(@docusaurus/types@3.10.2(@swc/core@1.16.30)(@swc/html@1.16.30)(clean-css@5.3.3)(cssnano@6.1.2(postcss@8.5.35))(csso@5.0.5)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.35)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@8.1.1)(svgo@3.3.5))(clean-css@5.3.3)(cssnano@6.1.2(postcss@8.5.35))(csso@5.0.5)(html-minifier-terser@7.2.0)(postcss@8.5.35)(svgo@3.3.5))(@mdx-js/react@3.1.1(@types/react@19.3.3)(react@19.3.1))(@rspack/core@1.7.12)(@swc/core@1.16.30)(@swc/html@1.16.30)(clean-css@5.3.3)(cssnano@6.1.2(postcss@8.5.35))(csso@5.0.5)(debug@4.4.3(supports-color@8.1.1))(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.35)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@8.1.1)(svgo@3.3.5)(typescript@6.0.3)
       '@docusaurus/mdx-loader': 3.10.2(@swc/core@1.16.30)(@swc/html@1.16.30)(clean-css@5.3.3)(cssnano@6.1.2(postcss@8.5.35))(csso@5.0.5)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.35)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@8.1.1)(svgo@3.3.5)
