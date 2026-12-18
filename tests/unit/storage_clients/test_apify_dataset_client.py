@@ -2,14 +2,20 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from werkzeug import Response as WerkzeugResponse
 
 from crawlee._utils.byte_size import ByteSize
+from tests.unit.storage_clients._fake_api import api_configuration, collection_path, storage_path, storage_payload
 
 from apify.storage_clients._apify._dataset_client import ApifyDatasetClient
+
+if TYPE_CHECKING:
+    from pytest_httpserver import HTTPServer
+    from werkzeug import Request as WerkzeugRequest
 
 
 def _make_dataset_client(api_client: AsyncMock | None = None) -> tuple[ApifyDatasetClient, AsyncMock]:
@@ -145,3 +151,125 @@ async def test_concurrent_multi_chunk_pushes_preserve_per_push_order(monkeypatch
     for push in range(concurrency):
         indices = [i for p, i in received if p == push]
         assert indices == list(range(items_per_push))
+
+
+_DATASET_ITEMS = [{'index': index} for index in range(5)]
+
+
+def _serve_dataset(httpserver: HTTPServer, dataset_id: str) -> None:
+    """Serve the metadata and the items of a dataset holding `_DATASET_ITEMS`, paginated by `offset` and `limit`."""
+
+    def list_items(request: WerkzeugRequest) -> WerkzeugResponse:
+        offset = int(request.args.get('offset', 0))
+        limit = int(request.args.get('limit', 999_999_999_999))
+        items = _DATASET_ITEMS[offset : offset + limit]
+        headers = {
+            'x-apify-pagination-total': str(len(_DATASET_ITEMS)),
+            'x-apify-pagination-offset': str(offset),
+            'x-apify-pagination-count': str(len(items)),
+            'x-apify-pagination-limit': str(limit),
+            'x-apify-pagination-desc': request.args.get('desc', 'false'),
+        }
+        return WerkzeugResponse(json.dumps(items), headers=headers, content_type='application/json')
+
+    httpserver.expect_request(storage_path('Dataset', dataset_id), method='GET').respond_with_json(
+        storage_payload('Dataset', dataset_id, name='my-dataset', itemCount=len(_DATASET_ITEMS))
+    )
+    httpserver.expect_request(f'{storage_path("Dataset", dataset_id)}/items', method='GET').respond_with_handler(
+        list_items
+    )
+
+
+@pytest.mark.parametrize(
+    ('open_kwargs', 'is_default'),
+    [
+        pytest.param({}, True, id='configured-default'),
+        pytest.param({'id': 'default-id'}, True, id='default-id'),
+        pytest.param({'id': 'other-id'}, False, id='other-id'),
+        pytest.param({'name': 'my-dataset'}, False, id='named'),
+        pytest.param({'alias': 'my-alias'}, False, id='aliased'),
+    ],
+)
+async def test_open_tells_whether_the_dataset_is_the_default_one(
+    httpserver: HTTPServer,
+    open_kwargs: dict[str, str],
+    *,
+    is_default: bool,
+) -> None:
+    """Only the configured default dataset, opened without a name or alias, is treated as the default dataset."""
+    for dataset_id in ('default-id', 'other-id'):
+        _serve_dataset(httpserver, dataset_id)
+    httpserver.expect_request(collection_path('Dataset'), method='POST').respond_with_json(
+        storage_payload('Dataset', 'created-id'), status=201
+    )
+    configuration = api_configuration(httpserver, default_dataset_id='default-id')
+
+    client = await ApifyDatasetClient.open(
+        id=open_kwargs.get('id'),
+        name=open_kwargs.get('name'),
+        alias=open_kwargs.get('alias'),
+        configuration=configuration,
+    )
+
+    assert client.is_default_dataset is is_default
+
+
+async def test_get_metadata_reads_dataset_from_api(httpserver: HTTPServer) -> None:
+    """Dataset metadata is read from the API."""
+    _serve_dataset(httpserver, 'ds-id')
+    client = await ApifyDatasetClient.open(
+        id='ds-id', name=None, alias=None, configuration=api_configuration(httpserver)
+    )
+
+    metadata = await client.get_metadata()
+
+    assert metadata.id == 'ds-id'
+    assert metadata.name == 'my-dataset'
+    assert metadata.item_count == len(_DATASET_ITEMS)
+
+
+async def test_get_metadata_raises_when_dataset_is_missing() -> None:
+    """Metadata of a dataset that the API no longer returns raises `ValueError`."""
+    client, api_client = _make_dataset_client()
+    api_client.get.return_value = None
+
+    with pytest.raises(ValueError, match='Failed to retrieve dataset metadata'):
+        await client.get_metadata()
+
+
+async def test_push_data_without_items_makes_no_api_call() -> None:
+    """Pushing an empty list of items sends nothing to the API."""
+    client, api_client = _make_dataset_client()
+
+    await client.push_data([])
+
+    api_client.push_items.assert_not_awaited()
+
+
+async def test_get_data_returns_page_from_api(httpserver: HTTPServer) -> None:
+    """`get_data` returns the requested page of items together with its pagination info."""
+    _serve_dataset(httpserver, 'ds-id')
+    client = await ApifyDatasetClient.open(
+        id='ds-id', name=None, alias=None, configuration=api_configuration(httpserver)
+    )
+
+    page = await client.get_data(offset=1, limit=2)
+
+    assert page.items == _DATASET_ITEMS[1:3]
+    assert page.total == len(_DATASET_ITEMS)
+    assert page.offset == 1
+    assert page.limit == 2
+    assert page.count == 2
+    assert page.desc is False
+
+
+async def test_iterate_items_yields_items_from_api(httpserver: HTTPServer) -> None:
+    """`iterate_items` yields the dataset items from the given offset."""
+    _serve_dataset(httpserver, 'ds-id')
+    client = await ApifyDatasetClient.open(
+        id='ds-id', name=None, alias=None, configuration=api_configuration(httpserver)
+    )
+
+    items = [item async for item in client.iterate_items(offset=2)]
+
+    assert items == _DATASET_ITEMS[2:]
