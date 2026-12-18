@@ -18,10 +18,11 @@ from apify import Request as ApifyRequest
 from apify.scrapy._async_thread import AsyncThread
 from apify.scrapy._warnings import logger_once
 from apify.scrapy.scheduler import ApifyScheduler
+from apify.storage_clients import ApifyStorageClient
 from apify.storages import RequestQueue
 
 if TYPE_CHECKING:
-    from collections.abc import Coroutine
+    from collections.abc import Callable, Coroutine
 
 
 class DummySpider(Spider):
@@ -713,3 +714,370 @@ async def test_close_ends_the_migration_settling(
 
     rq.mark_request_as_handled.assert_not_called()
     rq.reclaim_request.assert_called_once_with(APIFY_REQUESTS[0])
+
+
+def failing_run_coro(error: BaseException) -> Callable[..., Any]:
+    """Build an `AsyncThread.run_coro` side effect that closes the coroutine it is given and raises `error`."""
+
+    def run_coro(coro: Coroutine, *_args: Any, **_kwargs: Any) -> Any:
+        coro.close()
+        raise error
+
+    return run_coro
+
+
+def test_open_on_the_platform_opens_the_rq_through_the_apify_storage_client(
+    monkeypatch: pytest.MonkeyPatch,
+    spider: DummySpider,
+) -> None:
+    """On the platform the default RQ is opened with `ApifyStorageClient` and the global configuration."""
+    stub_scheduler_dependencies(monkeypatch)
+    monkeypatch.setenv('APIFY_IS_AT_HOME', '1')
+    open_rq = mock.AsyncMock(return_value=fake_rq())
+    monkeypatch.setattr(RequestQueue, 'open', open_rq)
+
+    ApifyScheduler(crawler=fake_crawler(scraper_busy=set())).open(spider)
+
+    open_rq.assert_awaited_once()
+    assert open_rq.await_args is not None
+    kwargs = open_rq.await_args.kwargs
+    assert isinstance(kwargs['storage_client'], ApifyStorageClient)
+    assert kwargs['configuration'].is_at_home is True
+
+
+@pytest.mark.parametrize(
+    'close_error',
+    [
+        pytest.param(None, id='thread-closes'),
+        pytest.param(RuntimeError('close boom'), id='thread-close-fails'),
+    ],
+)
+def test_open_closes_the_thread_when_the_rq_fails_to_open(
+    monkeypatch: pytest.MonkeyPatch,
+    spider: DummySpider,
+    async_thread: mock.Mock,
+    caplog: pytest.LogCaptureFixture,
+    close_error: BaseException | None,
+) -> None:
+    """A failed RQ open shuts the event loop thread down and raises the open error, even if the shutdown fails."""
+    stub_scheduler_dependencies(monkeypatch)
+    monkeypatch.setattr('apify.scrapy.scheduler.AsyncThread', mock.Mock(return_value=async_thread))
+    monkeypatch.setattr(RequestQueue, 'open', mock.AsyncMock(side_effect=RuntimeError('open boom')))
+    async_thread.close.side_effect = close_error
+
+    with (
+        caplog.at_level(logging.ERROR, logger='apify.scrapy.scheduler'),
+        pytest.raises(RuntimeError, match='open boom'),
+    ):
+        ApifyScheduler(crawler=fake_crawler(scraper_busy=set())).open(spider)
+
+    async_thread.close.assert_called_once_with()
+    assert 'Failed to open the request queue.' in caplog.messages
+    closing_failure_logged = 'Failed to close the async thread after a failed scheduler open.' in caplog.messages
+    assert closing_failure_logged is (close_error is not None)
+
+
+def test_close_before_open_only_shuts_down_the_thread(
+    monkeypatch: pytest.MonkeyPatch,
+    async_thread: mock.Mock,
+) -> None:
+    """A scheduler closed without an open RQ has nothing to resolve and only shuts down its event loop thread."""
+    stub_scheduler_dependencies(monkeypatch)
+    monkeypatch.setattr('apify.scrapy.scheduler.AsyncThread', mock.Mock(return_value=async_thread))
+
+    ApifyScheduler().close('finished')
+
+    assert called_methods(async_thread) == ['wait_for_submitted', 'close']
+
+
+def test_close_reclaims_the_requests_when_the_engine_cannot_be_read(
+    scheduler: ApifyScheduler,
+    caplog: pytest.LogCaptureFixture,
+    rq: mock.AsyncMock,
+    async_thread: mock.Mock,
+) -> None:
+    """If what Scrapy holds cannot be read at close, the failure is logged and the requests go back to the RQ."""
+    hand_out(scheduler, rq, 1)
+    crawler = fake_crawler()
+    crawler.engine = SimpleNamespace(downloader=SimpleNamespace(active=set()), scraper=SimpleNamespace(slot=object()))
+    scheduler._crawler = crawler
+
+    with caplog.at_level(logging.ERROR, logger='apify.scrapy.scheduler'):
+        scheduler.close('shutdown')
+
+    assert 'Failed to resolve the requests still in flight in the request queue.' in caplog.messages
+    rq.reclaim_request.assert_called_once_with(APIFY_REQUESTS[0])
+    async_thread.close.assert_called_once_with()
+
+
+def test_close_logs_a_failed_reclaim_round_trip(
+    scheduler: ApifyScheduler,
+    caplog: pytest.LogCaptureFixture,
+    rq: mock.AsyncMock,
+    async_thread: mock.Mock,
+) -> None:
+    """If the reclaim round trip itself fails, the failure is logged and the thread is still shut down."""
+    (scrapy_request,) = hand_out(scheduler, rq, 1)
+    scheduler._crawler = fake_crawler(downloader_busy={scrapy_request})
+    async_thread.run_coro.side_effect = failing_run_coro(TimeoutError())
+
+    with caplog.at_level(logging.ERROR, logger='apify.scrapy.scheduler'):
+        scheduler.close('shutdown')
+
+    assert 'Failed to reclaim the requests still in flight in the request queue.' in caplog.messages
+    async_thread.close.assert_called_once_with()
+
+
+@pytest.mark.parametrize(
+    ('close_error', 'level', 'message'),
+    [
+        pytest.param(
+            KeyboardInterrupt(), logging.WARNING, 'Shutdown interrupted by KeyboardInterrupt!', id='keyboard-interrupt'
+        ),
+        pytest.param(RuntimeError('boom'), logging.ERROR, 'Exception occurred while shutting down.', id='error'),
+    ],
+)
+def test_close_logs_a_failed_thread_shutdown(
+    scheduler: ApifyScheduler,
+    caplog: pytest.LogCaptureFixture,
+    async_thread: mock.Mock,
+    *,
+    close_error: BaseException,
+    level: int,
+    message: str,
+) -> None:
+    """A failure while shutting down the event loop thread is logged and does not escape `close`."""
+    async_thread.close.side_effect = close_error
+
+    with caplog.at_level(logging.WARNING, logger='apify.scrapy.scheduler'):
+        scheduler.close('finished')
+
+    assert (level, message) in [(record.levelno, record.getMessage()) for record in caplog.records]
+
+
+@pytest.mark.parametrize(
+    ('has_spider', 'has_rq', 'call', 'message'),
+    [
+        pytest.param(
+            True, False, lambda scheduler: scheduler.has_pending_requests(), 'self._rq', id='has-pending-without-rq'
+        ),
+        pytest.param(
+            False,
+            True,
+            lambda scheduler: scheduler.enqueue_request(Request('https://example.com')),
+            'self.spider',
+            id='enqueue-without-spider',
+        ),
+        pytest.param(
+            True,
+            False,
+            lambda scheduler: scheduler.enqueue_request(Request('https://example.com')),
+            'self._rq',
+            id='enqueue-without-rq',
+        ),
+        pytest.param(True, False, lambda scheduler: scheduler.next_request(), 'self._rq', id='next-without-rq'),
+        pytest.param(False, True, lambda scheduler: scheduler.next_request(), 'self.spider', id='next-without-spider'),
+    ],
+)
+def test_scheduler_methods_require_an_open_scheduler(
+    scheduler: ApifyScheduler,
+    rq: mock.AsyncMock,
+    *,
+    has_spider: bool,
+    has_rq: bool,
+    call: Callable[[ApifyScheduler], Any],
+    message: str,
+) -> None:
+    """Calling the scheduler without the spider or the RQ that `open` sets up raises `TypeError`."""
+    rq.fetch_next_request.return_value = APIFY_REQUESTS[0]
+    if not has_spider:
+        scheduler.spider = None
+    if not has_rq:
+        scheduler._rq = None
+
+    with pytest.raises(TypeError, match=message):
+        call(scheduler)
+
+
+@pytest.mark.parametrize(
+    ('rq_method', 'call', 'message'),
+    [
+        pytest.param(
+            'is_finished',
+            lambda scheduler: scheduler.has_pending_requests(),
+            'Failed to check whether the request queue is finished.',
+            id='has-pending-requests',
+        ),
+        pytest.param(
+            'add_request',
+            lambda scheduler: scheduler.enqueue_request(Request('https://example.com')),
+            'Failed to enqueue the request to the request queue.',
+            id='enqueue-request',
+        ),
+    ],
+)
+def test_rq_failure_is_logged_before_propagating(
+    scheduler: ApifyScheduler,
+    caplog: pytest.LogCaptureFixture,
+    rq: mock.AsyncMock,
+    *,
+    rq_method: str,
+    call: Callable[[ApifyScheduler], Any],
+    message: str,
+) -> None:
+    """An RQ failure is logged with its traceback on the reactor thread and then re-raised."""
+    getattr(rq, rq_method).side_effect = RuntimeError('boom')
+
+    with caplog.at_level(logging.ERROR, logger='apify.scrapy.scheduler'), pytest.raises(RuntimeError, match='boom'):
+        call(scheduler)
+
+    (error,) = [record for record in caplog.records if record.levelno >= logging.ERROR]
+    assert error.getMessage() == message
+    assert error.exc_info is not None
+
+
+def test_next_request_raises_when_an_unconvertible_request_cannot_be_marked(
+    scheduler: ApifyScheduler,
+    caplog: pytest.LogCaptureFixture,
+    rq: mock.AsyncMock,
+) -> None:
+    """If a request that cannot be converted also cannot be marked as handled, the failure is logged and raised."""
+    rq.fetch_next_request.return_value = ApifyRequest(
+        url='https://example.com',
+        method='GET',
+        unique_key='https://example.com',
+        user_data={'scrapy_request': 'this is not a correctly encoded Scrapy request'},
+    )
+    rq.mark_request_as_handled.side_effect = RuntimeError('boom')
+
+    with caplog.at_level(logging.ERROR, logger='apify.scrapy.scheduler'), pytest.raises(RuntimeError, match='boom'):
+        scheduler.next_request()
+
+    assert 'Failed to mark the request as handled in the request queue.' in caplog.messages
+
+
+def test_requests_read_as_finished_while_the_engine_is_not_running(
+    scheduler: ApifyScheduler,
+    rq: mock.AsyncMock,
+) -> None:
+    """A crawler without a running engine reports nothing busy, so the requests handed out are marked as handled."""
+    hand_out(scheduler, rq, 1)
+    crawler = fake_crawler()
+    crawler.engine = None
+    scheduler._crawler = crawler
+    rq.is_finished.return_value = True
+
+    assert scheduler.has_pending_requests() is False
+
+    rq.mark_request_as_handled.assert_called_once_with(APIFY_REQUESTS[0])
+
+
+def test_a_mark_that_cannot_be_dispatched_keeps_the_request_tracked(
+    scheduler: ApifyScheduler,
+    caplog: pytest.LogCaptureFixture,
+    rq: mock.AsyncMock,
+    async_thread: mock.Mock,
+) -> None:
+    """A hot-path mark that the event loop refuses is logged, and the next resolution marks the request again."""
+    hand_out(scheduler, rq, 1)
+    scheduler._crawler = fake_crawler()
+    submit_coro = async_thread.submit_coro.side_effect
+    async_thread.submit_coro.side_effect = failing_run_coro(RuntimeError('Event loop is closed'))
+
+    with caplog.at_level(logging.ERROR, logger='apify.scrapy.scheduler'):
+        assert scheduler.next_request() is None
+
+    assert 'Failed to mark 1 request(s) as handled in the request queue.' in caplog.messages
+    rq.mark_request_as_handled.assert_not_called()
+
+    async_thread.submit_coro.side_effect = submit_coro
+    rq.is_finished.return_value = True
+    assert scheduler.has_pending_requests() is False
+
+    rq.mark_request_as_handled.assert_called_once_with(APIFY_REQUESTS[0])
+
+
+def test_a_mark_still_running_is_not_dispatched_again(
+    scheduler: ApifyScheduler,
+    rq: mock.AsyncMock,
+    async_thread: mock.Mock,
+) -> None:
+    """While a hot-path mark is still running, the next pass leaves it alone, and a later pass collects its result."""
+    hand_out(scheduler, rq, 1)
+    scheduler._crawler = fake_crawler()
+    dispatched: list[tuple[Coroutine, Future]] = []
+
+    def submit_coro(coro: Coroutine) -> Future:
+        future: Future = Future()
+        dispatched.append((coro, future))
+        return future
+
+    async_thread.submit_coro.side_effect = submit_coro
+
+    assert scheduler.next_request() is None
+    assert scheduler.next_request() is None
+    assert len(dispatched) == 1
+
+    ((marks, future),) = dispatched
+    future.set_result(asyncio.run(marks))
+    rq.is_finished.return_value = True
+
+    assert scheduler.has_pending_requests() is False
+    rq.mark_request_as_handled.assert_awaited_once_with(APIFY_REQUESTS[0])
+    assert 'wait_for_submitted' in called_methods(async_thread)
+
+
+def _cancelled_future() -> Future:
+    future: Future = Future()
+    future.cancel()
+    return future
+
+
+def _failed_future() -> Future:
+    future: Future = Future()
+    future.set_exception(RuntimeError('Event loop is closed'))
+    return future
+
+
+@pytest.mark.parametrize(
+    ('make_future', 'message'),
+    [
+        pytest.param(
+            _cancelled_future,
+            'Marking 1 request(s) as handled was cancelled before it finished.',
+            id='cancelled',
+        ),
+        pytest.param(
+            _failed_future,
+            'Failed to mark 1 request(s) as handled in the request queue.',
+            id='failed',
+        ),
+    ],
+)
+def test_a_mark_that_did_not_finish_is_retried(
+    scheduler: ApifyScheduler,
+    caplog: pytest.LogCaptureFixture,
+    rq: mock.AsyncMock,
+    async_thread: mock.Mock,
+    *,
+    make_future: Callable[[], Future],
+    message: str,
+) -> None:
+    """A hot-path mark cancelled or lost with the event loop is logged, and the request is marked again."""
+    hand_out(scheduler, rq, 1)
+    scheduler._crawler = fake_crawler()
+
+    def submit_coro(coro: Coroutine) -> Future:
+        coro.close()
+        return make_future()
+
+    async_thread.submit_coro.side_effect = submit_coro
+    assert scheduler.next_request() is None
+    rq.mark_request_as_handled.assert_not_called()
+
+    rq.is_finished.return_value = True
+    with caplog.at_level(logging.ERROR, logger='apify.scrapy.scheduler'):
+        assert scheduler.has_pending_requests() is False
+
+    assert message in caplog.messages
+    rq.mark_request_as_handled.assert_awaited_once_with(APIFY_REQUESTS[0])

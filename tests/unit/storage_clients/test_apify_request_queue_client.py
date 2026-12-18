@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import UTC, datetime, timedelta
 from itertools import chain, repeat
 from types import SimpleNamespace
-from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock
+from typing import TYPE_CHECKING, Any, Literal
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -17,21 +18,32 @@ from apify_client._models import (
     RequestLockInfo,
     RequestQueueHead,
     RequestQueueHeadItem,
+    RequestQueueResource,
     RequestQueueStats,
     RequestRegistration,
     UnprocessedRequest,
 )
 from apify_client._models import RequestResource as ClientRequest
 from crawlee.storage_clients.models import AddRequestsResponse, ProcessedRequest, RequestQueueMetadata
+from tests.unit.storage_clients._fake_api import (
+    api_configuration,
+    collection_path,
+    not_found_payload,
+    storage_path,
+    storage_payload,
+)
 
 from apify import Request
 from apify.storage_clients._apify._models import ApifyRequestQueueMetadata
+from apify.storage_clients._apify._request_queue_client import ApifyRequestQueueClient
 from apify.storage_clients._apify._request_queue_shared_client import ApifyRequestQueueSharedClient
 from apify.storage_clients._apify._request_queue_single_client import ApifyRequestQueueSingleClient
 from apify.storage_clients._apify._utils import unique_key_to_request_id
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
+
+    from pytest_httpserver import HTTPServer
 
 
 def _make_metadata() -> RequestQueueMetadata:
@@ -1068,3 +1080,347 @@ async def test_single_reclaimed_request_finishes_queue_once_handled() -> None:
     await client.mark_request_as_handled(refetched)
 
     assert await client.is_finished() is True
+
+
+def _api_metadata(**fields: Any) -> RequestQueueResource:
+    """Build the RQ metadata the API returns, with the given fields overridden."""
+    return RequestQueueResource.model_validate(storage_payload('RequestQueue', 'test-rq-id', **fields)['data'])
+
+
+@pytest.mark.parametrize('access', [pytest.param('single', id='single'), pytest.param('shared', id='shared')])
+async def test_open_by_id_returns_client_with_api_metadata(
+    httpserver: HTTPServer,
+    access: Literal['single', 'shared'],
+) -> None:
+    """Opening an RQ by ID returns a client whose metadata comes from the API."""
+    httpserver.expect_request(storage_path('RequestQueue', 'rq-id'), method='GET').respond_with_json(
+        storage_payload('RequestQueue', 'rq-id', name='my-rq', totalRequestCount=3, pendingRequestCount=3)
+    )
+
+    client = await ApifyRequestQueueClient.open(
+        id='rq-id', name=None, alias=None, configuration=api_configuration(httpserver), access=access
+    )
+    metadata = await client.get_metadata()
+
+    assert metadata.id == 'rq-id'
+    assert metadata.name == 'my-rq'
+    assert metadata.total_request_count == 3
+    assert metadata.pending_request_count == 3
+
+
+async def test_open_raises_when_metadata_cannot_be_read(httpserver: HTTPServer) -> None:
+    """An RQ whose metadata the API does not return right after it was opened raises `ValueError`."""
+    httpserver.expect_request(
+        collection_path('RequestQueue'), method='POST', query_string={'name': 'my-rq'}
+    ).respond_with_json(storage_payload('RequestQueue', 'named-id', name='my-rq'), status=201)
+    httpserver.expect_request(storage_path('RequestQueue', 'named-id'), method='GET').respond_with_json(
+        not_found_payload(), status=404
+    )
+
+    with pytest.raises(ValueError, match='Failed to retrieve request queue metadata from the API'):
+        await ApifyRequestQueueClient.open(
+            id=None, name='my-rq', alias=None, configuration=api_configuration(httpserver)
+        )
+
+
+def test_unsupported_access_raises() -> None:
+    """An access mode other than `single` and `shared` raises `RuntimeError`."""
+    with pytest.raises(RuntimeError, match='Unsupported access type: exclusive'):
+        ApifyRequestQueueClient(
+            api_client=AsyncMock(),
+            metadata=_make_metadata(),
+            access='exclusive',  # ty: ignore[invalid-argument-type]
+        )
+
+
+async def test_purge_raises_not_implemented() -> None:
+    """Purging an RQ on the platform is not supported."""
+    client = ApifyRequestQueueClient(api_client=AsyncMock(), metadata=_make_metadata())
+
+    with pytest.raises(NotImplementedError, match='Purging the request queue is not supported'):
+        await client.purge()
+
+
+async def test_drop_deletes_the_queue() -> None:
+    """Dropping the RQ deletes it through the API."""
+    api_client = AsyncMock()
+    client = ApifyRequestQueueClient(api_client=api_client, metadata=_make_metadata())
+
+    await client.drop()
+
+    api_client.delete.assert_awaited_once_with()
+
+
+async def test_get_metadata_raises_when_queue_is_missing() -> None:
+    """Metadata of an RQ that the API no longer returns raises `ValueError`."""
+    api_client = AsyncMock()
+    api_client.get.return_value = None
+    client = ApifyRequestQueueClient(api_client=api_client, metadata=_make_metadata())
+
+    with pytest.raises(ValueError, match='Failed to fetch request queue metadata from the API'):
+        await client.get_metadata()
+
+
+async def test_get_metadata_covers_api_propagation_delay_with_local_counts() -> None:
+    """Counts the API has not caught up with yet are taken from what this client did locally."""
+    api_client = AsyncMock()
+    api_client.list_requests.return_value = SimpleNamespace(items=[])
+    requests = [Request.from_url('https://example.com/1'), Request.from_url('https://example.com/2')]
+    api_client.batch_add_requests.return_value = _batch_result_all_processed(requests)
+    api_client.update_request.return_value = _request_registration(requests[0], was_already_handled=False)
+    client = ApifyRequestQueueClient(api_client=api_client, metadata=_make_metadata())
+
+    await client.add_batch_of_requests(requests)
+    await client.mark_request_as_handled(requests[0])
+    api_client.get.return_value = _api_metadata(hadMultipleClients=True, stats=None)
+    metadata = await client.get_metadata()
+
+    assert metadata.total_request_count == 2
+    assert metadata.handled_request_count == 1
+    assert metadata.pending_request_count == 0
+    assert metadata.had_multiple_clients is True
+    assert metadata.stats == RequestQueueStats()
+
+
+_REQUEST = Request.from_url('https://example.com/delegated')
+
+
+@pytest.mark.parametrize(
+    ('access', 'implementation_name'),
+    [
+        pytest.param('single', 'ApifyRequestQueueSingleClient', id='single'),
+        pytest.param('shared', 'ApifyRequestQueueSharedClient', id='shared'),
+    ],
+)
+@pytest.mark.parametrize(
+    ('method', 'args', 'kwargs'),
+    [
+        pytest.param('add_batch_of_requests', ([_REQUEST],), {'forefront': True}, id='add-batch-of-requests'),
+        pytest.param('fetch_next_request', (), {}, id='fetch-next-request'),
+        pytest.param('mark_request_as_handled', (_REQUEST,), {}, id='mark-request-as-handled'),
+        pytest.param('get_request', (_REQUEST.unique_key,), {}, id='get-request'),
+        pytest.param('reclaim_request', (_REQUEST,), {'forefront': True}, id='reclaim-request'),
+        pytest.param('is_empty', (), {}, id='is-empty'),
+        pytest.param('is_finished', (), {}, id='is-finished'),
+    ],
+)
+async def test_queue_operations_go_to_the_client_of_the_access_mode(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    access: Literal['single', 'shared'],
+    implementation_name: str,
+    method: str,
+    args: tuple,
+    kwargs: dict,
+) -> None:
+    """Each queue operation is answered by the client for the chosen access mode."""
+    implementation = AsyncMock()
+    monkeypatch.setattr(
+        f'apify.storage_clients._apify._request_queue_client.{implementation_name}',
+        Mock(return_value=implementation),
+    )
+    client = ApifyRequestQueueClient(api_client=AsyncMock(), metadata=_make_metadata(), access=access)
+
+    result = await getattr(client, method)(*args, **kwargs)
+
+    getattr(implementation, method).assert_awaited_once_with(*args, **kwargs)
+    assert result is getattr(implementation, method).return_value
+
+
+def _single_client_with_empty_queue() -> tuple[ApifyRequestQueueSingleClient, AsyncMock]:
+    """Create a single-access client over an RQ that holds nothing yet on the platform."""
+    client, api_client = _make_single_client()
+    api_client.list_requests = AsyncMock(return_value=SimpleNamespace(items=[]))
+    api_client.list_head = AsyncMock(return_value=_head())
+    api_client.batch_add_requests = AsyncMock(side_effect=lambda requests, **_: _batch_result_all_processed(requests))
+    return client, api_client
+
+
+async def test_single_deduplicates_against_requests_already_in_the_queue() -> None:
+    """Requests already in the RQ when the client starts are deduplicated locally, without another API call."""
+    client, api_client = _make_single_client()
+    handled = Request.from_url('https://example.com/handled')
+    pending = Request.from_url('https://example.com/pending')
+    api_client.list_requests = AsyncMock(
+        return_value=SimpleNamespace(
+            items=[
+                _client_request(handled, handled_at=datetime.now(tz=UTC)),
+                _client_request(pending, handled_at=None),
+                ClientRequest.model_validate(Request.from_url('https://example.com/no-id').model_dump(by_alias=True)),
+            ]
+        )
+    )
+    api_client.batch_add_requests = AsyncMock()
+
+    response = await client.add_batch_of_requests([handled, pending])
+
+    api_client.batch_add_requests.assert_not_awaited()
+    processed = {request.unique_key: request for request in response.processed_requests}
+    assert processed[handled.unique_key].was_already_present is True
+    assert processed[handled.unique_key].was_already_handled is True
+    assert processed[pending.unique_key].was_already_present is True
+    assert processed[pending.unique_key].was_already_handled is False
+
+
+async def test_single_forefront_request_is_fetched_first() -> None:
+    """A request added with `forefront=True` is handed out before the requests added earlier."""
+    client, _ = _single_client_with_empty_queue()
+    first = Request.from_url('https://example.com/first')
+    urgent = Request.from_url('https://example.com/urgent')
+
+    await client.add_batch_of_requests([first])
+    await client.add_batch_of_requests([urgent], forefront=True)
+
+    fetched = await client.fetch_next_request()
+    assert fetched is not None
+    assert fetched.unique_key == urgent.unique_key
+
+
+async def test_single_get_request_reads_unknown_request_from_platform_once() -> None:
+    """A request this client has not seen is read from the platform and then served from the local cache."""
+    client, api_client = _make_single_client()
+    request = Request.from_url('https://example.com/1')
+    api_client.get_request = AsyncMock(return_value=_client_request(request, handled_at=None))
+
+    first = await client.get_request(request.unique_key)
+    second = await client.get_request(request.unique_key)
+
+    assert first is not None
+    assert first.unique_key == request.unique_key
+    assert second is first
+    api_client.get_request.assert_awaited_once_with(unique_key_to_request_id(request.unique_key))
+
+
+async def test_single_get_request_remembers_handled_request() -> None:
+    """A request the platform reports as handled is returned, and adding it again is deduplicated locally."""
+    client, api_client = _single_client_with_empty_queue()
+    request = Request.from_url('https://example.com/1')
+    api_client.get_request = AsyncMock(return_value=_client_request(request, handled_at=datetime.now(tz=UTC)))
+
+    fetched = await client.get_request(request.unique_key)
+    response = await client.add_batch_of_requests([request])
+
+    assert fetched is not None
+    assert fetched.was_already_handled is True
+    api_client.batch_add_requests.assert_not_awaited()
+    (processed,) = response.processed_requests
+    assert processed.was_already_handled is True
+
+
+async def test_single_get_request_returns_none_for_unknown_request() -> None:
+    """A request that the platform does not know is reported as `None`."""
+    client, api_client = _make_single_client()
+    api_client.get_request = AsyncMock(return_value=None)
+
+    assert await client.get_request('https://example.com/missing') is None
+
+
+async def test_single_fetch_skips_head_request_missing_on_platform() -> None:
+    """A head entry the platform can no longer return is skipped and the next request is handed out."""
+    client, api_client = _make_single_client()
+    gone = Request.from_url('https://example.com/gone')
+    present = Request.from_url('https://example.com/present')
+    api_client.list_head = AsyncMock(side_effect=[_head(_head_item(gone), _head_item(present)), _head()])
+    api_client.get_request = AsyncMock(
+        side_effect=lambda request_id: (
+            None
+            if request_id == unique_key_to_request_id(gone.unique_key)
+            else _client_request(present, handled_at=None)
+        )
+    )
+
+    fetched = await client.fetch_next_request()
+
+    assert fetched is not None
+    assert fetched.unique_key == present.unique_key
+
+
+async def test_single_request_listed_in_head_and_added_locally_is_handed_out_once() -> None:
+    """A request both added by this client and listed by the platform head is handed out only once."""
+    client, api_client = _single_client_with_empty_queue()
+    request = Request.from_url('https://example.com/1')
+    api_client.list_head = AsyncMock(return_value=_head(_head_item(request)))
+
+    await client.add_batch_of_requests([request])
+    fetched = await client.fetch_next_request()
+
+    assert fetched is not None
+    assert await client.is_empty() is True
+    assert await client.fetch_next_request() is None
+
+
+async def test_single_handled_request_still_listed_in_head_is_not_handed_out_again() -> None:
+    """A request handled locally but still listed by a lagging platform head is not handed out again."""
+    client, api_client = _single_client_with_empty_queue()
+    request = Request.from_url('https://example.com/1')
+    api_client.update_request = AsyncMock(return_value=_request_registration(request, was_already_handled=False))
+
+    await client.add_batch_of_requests([request])
+    fetched = await client.fetch_next_request()
+    assert fetched is not None
+    await client.mark_request_as_handled(fetched)
+    api_client.list_head = AsyncMock(return_value=_head(_head_item(request)))
+
+    assert await client.fetch_next_request() is None
+    assert await client.is_finished() is True
+
+
+async def test_single_marking_a_request_handled_twice_counts_it_once() -> None:
+    """Marking an already handled request again updates the platform but does not count it twice."""
+    client, api_client = _single_client_with_empty_queue()
+    request = Request.from_url('https://example.com/1')
+    api_client.update_request = AsyncMock(return_value=_request_registration(request, was_already_handled=False))
+
+    await client.add_batch_of_requests([request])
+    fetched = await client.fetch_next_request()
+    assert fetched is not None
+    await client.mark_request_as_handled(fetched)
+    await client.mark_request_as_handled(fetched)
+
+    assert api_client.update_request.await_count == 2
+    assert client.metadata.handled_request_count == 1
+    assert client.metadata.pending_request_count == 0
+
+
+async def test_single_failed_mark_request_as_handled_is_logged(caplog: pytest.LogCaptureFixture) -> None:
+    """A failed API update while marking a request as handled is logged and reported as `None`."""
+    client, api_client = _make_single_client()
+    request = Request.from_url('https://example.com/1')
+    api_client.update_request = AsyncMock(side_effect=RuntimeError('boom'))
+
+    with caplog.at_level(logging.ERROR):
+        assert await client.mark_request_as_handled(request) is None
+
+    assert f'Error marking request {request.unique_key} as handled.' in caplog.messages
+
+
+async def test_single_reclaiming_handled_request_makes_it_pending_again() -> None:
+    """Reclaiming a request the platform had as handled clears `handled_at` and moves the count back to pending."""
+    client, api_client = _single_client_with_empty_queue()
+    request = Request.from_url('https://example.com/1')
+    await client.add_batch_of_requests([request])
+    fetched = await client.fetch_next_request()
+    assert fetched is not None
+    api_client.update_request = AsyncMock(return_value=_request_registration(request, was_already_handled=False))
+    await client.mark_request_as_handled(fetched)
+    assert client.metadata.handled_request_count == 1
+
+    api_client.update_request = AsyncMock(return_value=_request_registration(request, was_already_handled=True))
+    processed = await client.reclaim_request(fetched)
+
+    assert processed is not None
+    assert fetched.handled_at is None
+    assert client.metadata.handled_request_count == 0
+    assert client.metadata.pending_request_count == 1
+
+
+async def test_single_failed_reclaim_is_logged(caplog: pytest.LogCaptureFixture) -> None:
+    """A failed API update while reclaiming a request is logged and reported as `None`."""
+    client, api_client = _make_single_client()
+    request = Request.from_url('https://example.com/1')
+    api_client.update_request = AsyncMock(side_effect=RuntimeError('boom'))
+
+    with caplog.at_level(logging.ERROR):
+        assert await client.reclaim_request(request) is None
+
+    assert f'Error reclaiming request {request.unique_key}' in caplog.messages

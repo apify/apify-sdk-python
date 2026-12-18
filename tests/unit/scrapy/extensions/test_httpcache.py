@@ -10,16 +10,21 @@ from datetime import timedelta
 from time import time
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
+from unittest.mock import AsyncMock, Mock
 
 import pytest
-from scrapy import Request
+from scrapy import Request, Spider
 from scrapy.http import HtmlResponse
 from scrapy.settings import Settings
+from scrapy.utils.test import get_crawler
 
+from apify.scrapy._async_thread import AsyncThread
 from apify.scrapy.extensions._httpcache import ApifyCacheStorage, from_gzip, get_kvs_name, read_gzip_time, to_gzip
+from apify.storage_clients import ApifyStorageClient
+from apify.storages import KeyValueStore
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Callable, Coroutine, Iterator
 
 FIXTURE_DICT = {'name': 'Alice'}
 
@@ -387,3 +392,197 @@ def test_get_kvs_name_raises(spider_name: str) -> None:
     """A spider name that normalizes to empty raises `ValueError`."""
     with pytest.raises(ValueError, match=r'Unsupported spider name'):
         assert get_kvs_name(spider_name)
+
+
+class DummySpider(Spider):
+    name = 'dummy_spider'
+
+
+def _make_spider(settings: dict[str, Any] | None = None) -> DummySpider:
+    """Create a spider bound to a real crawler, which provides Scrapy's request fingerprinter."""
+    crawler = get_crawler(DummySpider, settings_dict=settings)
+    return DummySpider.from_crawler(crawler)
+
+
+def _failing_run_coro(error: BaseException) -> Callable[..., Any]:
+    """Build a `run_coro` side effect that closes the coroutine it is given and raises `error`."""
+
+    def run_coro(coro: Coroutine, *_args: Any, **_kwargs: Any) -> Any:
+        coro.close()
+        raise error
+
+    return run_coro
+
+
+@pytest.fixture
+def opened_storage() -> Iterator[tuple[ApifyCacheStorage, DummySpider]]:
+    """An `ApifyCacheStorage` opened on a local key-value store, on a real background event loop thread."""
+    spider = _make_spider()
+    storage = ApifyCacheStorage(spider.settings)
+    storage.open_spider(spider)
+    try:
+        yield storage, spider
+    finally:
+        storage.close_spider(spider)
+
+
+def test_cache_storage_round_trips_response_through_local_key_value_store(
+    opened_storage: tuple[ApifyCacheStorage, DummySpider],
+) -> None:
+    """Outside the platform the cache opens a local key-value store, misses first and returns a stored response."""
+    storage, spider = opened_storage
+    request = Request('https://example.com/page')
+    response = HtmlResponse(url=request.url, status=200, headers={'Content-Type': 'text/html'}, body=b'<p>hi</p>')
+
+    assert storage.retrieve_response(spider, request) is None
+
+    storage.store_response(spider, request, response)
+    cached = storage.retrieve_response(spider, request)
+
+    assert cached is not None
+    assert cached.url == request.url
+    assert cached.body == b'<p>hi</p>'
+
+
+def test_close_spider_without_expiration_skips_cleanup_and_closes_thread() -> None:
+    """With expiration disabled, closing the spider deletes nothing and still shuts down the event loop thread."""
+    async_thread = Mock(spec=AsyncThread)
+    storage = ApifyCacheStorage(Settings({'HTTPCACHE_EXPIRATION_SECS': 0}))
+    storage._async_thread = async_thread
+
+    storage.close_spider(_make_spider())
+
+    async_thread.run_coro.assert_not_called()
+    async_thread.close.assert_called_once_with()
+
+
+def test_open_spider_on_platform_uses_apify_storage_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    """On the platform the cache key-value store is opened by name through `ApifyStorageClient`."""
+    monkeypatch.setenv('APIFY_IS_AT_HOME', '1')
+    open_kvs = AsyncMock(return_value=Mock(spec=KeyValueStore))
+    monkeypatch.setattr(KeyValueStore, 'open', open_kvs)
+    spider = _make_spider()
+    storage = ApifyCacheStorage(spider.settings)
+
+    storage.open_spider(spider)
+    storage.close_spider(spider)
+
+    open_kvs.assert_awaited_once()
+    assert open_kvs.await_args is not None
+    kwargs = open_kvs.await_args.kwargs
+    assert kwargs['name'] == 'httpcache-dummy-spider'
+    assert isinstance(kwargs['storage_client'], ApifyStorageClient)
+    assert kwargs['configuration'].is_at_home is True
+
+
+def test_open_spider_keeps_original_error_when_closing_thread_fails(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A failure to close the thread after a failed open is logged, and the open error is what propagates."""
+    async_thread = Mock(spec=AsyncThread)
+    async_thread.run_coro.side_effect = _failing_run_coro(RuntimeError('open boom'))
+    async_thread.close.side_effect = RuntimeError('close boom')
+    monkeypatch.setattr('apify.scrapy.extensions._httpcache.AsyncThread', Mock(return_value=async_thread))
+    storage = ApifyCacheStorage(Settings())
+
+    with caplog.at_level(logging.ERROR), pytest.raises(RuntimeError, match='open boom'):
+        storage.open_spider(_make_spider())
+
+    assert 'Failed to open the cache key-value store.' in caplog.messages
+    assert 'Failed to close the async thread after a failed cache storage open.' in caplog.messages
+
+
+@pytest.mark.parametrize(
+    'call',
+    [
+        pytest.param(lambda storage, spider: storage.close_spider(spider), id='close-spider'),
+        pytest.param(
+            lambda storage, spider: storage.retrieve_response(spider, Request('https://example.com')),
+            id='retrieve-response',
+        ),
+        pytest.param(
+            lambda storage, spider: storage.store_response(
+                spider, Request('https://example.com'), HtmlResponse(url='https://example.com')
+            ),
+            id='store-response',
+        ),
+    ],
+)
+def test_cache_storage_methods_require_open_spider(call: Callable[[ApifyCacheStorage, Spider], Any]) -> None:
+    """Using the cache storage before `open_spider` raises `ValueError`."""
+    storage = ApifyCacheStorage(Settings())
+
+    with pytest.raises(ValueError, match='Async thread not initialized'):
+        call(storage, _make_spider())
+
+
+@pytest.mark.parametrize(
+    ('close_error', 'level', 'message'),
+    [
+        pytest.param(
+            KeyboardInterrupt(), logging.WARNING, 'Shutdown interrupted by KeyboardInterrupt!', id='keyboard-interrupt'
+        ),
+        pytest.param(
+            RuntimeError('boom'), logging.ERROR, 'Exception occurred while shutting down cache storage', id='error'
+        ),
+    ],
+)
+def test_close_spider_logs_thread_shutdown_failure(
+    caplog: pytest.LogCaptureFixture,
+    close_error: BaseException,
+    level: int,
+    message: str,
+) -> None:
+    """A failure while shutting down the event loop thread is logged and does not escape `close_spider`."""
+    async_thread = Mock(spec=AsyncThread)
+    async_thread.close.side_effect = close_error
+    storage = ApifyCacheStorage(Settings())
+    storage._async_thread = async_thread
+
+    with caplog.at_level(logging.DEBUG, logger='apify.scrapy.extensions._httpcache'):
+        storage.close_spider(_make_spider())
+
+    assert (level, message) in [(record.levelno, record.getMessage()) for record in caplog.records]
+
+
+def test_retrieve_response_logs_and_raises_storage_error(
+    opened_storage: tuple[ApifyCacheStorage, DummySpider],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A key-value store failure during retrieval is logged with its traceback and re-raised."""
+    storage, spider = opened_storage
+    monkeypatch.setattr(KeyValueStore, 'get_value', AsyncMock(side_effect=RuntimeError('read boom')))
+
+    with caplog.at_level(logging.ERROR), pytest.raises(RuntimeError, match='read boom'):
+        storage.retrieve_response(spider, Request('https://example.com'))
+
+    (record,) = [record for record in caplog.records if record.levelno == logging.ERROR]
+    assert record.getMessage() == 'Failed to retrieve a response from the cache.'
+    assert record.exc_info is not None
+
+
+def test_store_response_logs_and_raises_storage_error(
+    opened_storage: tuple[ApifyCacheStorage, DummySpider],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A key-value store failure while storing a response is logged with its traceback and re-raised."""
+    storage, spider = opened_storage
+    monkeypatch.setattr(KeyValueStore, 'set_value', AsyncMock(side_effect=RuntimeError('write boom')))
+
+    with caplog.at_level(logging.ERROR), pytest.raises(RuntimeError, match='write boom'):
+        storage.store_response(spider, Request('https://example.com'), HtmlResponse(url='https://example.com'))
+
+    (record,) = [record for record in caplog.records if record.levelno == logging.ERROR]
+    assert record.getMessage() == 'Failed to store a response in the cache.'
+    assert record.exc_info is not None
+
+
+def test_from_gzip_rejects_non_dict_payload() -> None:
+    """A cached payload that decodes to something other than a dict raises `TypeError`."""
+    payload = gzip.compress(json.dumps(['not', 'a', 'dict']).encode())
+
+    with pytest.raises(TypeError, match='Expected a dict'):
+        from_gzip(payload)
