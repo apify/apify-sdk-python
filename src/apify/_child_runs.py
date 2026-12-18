@@ -380,7 +380,7 @@ def checksum_request(
         {'type': 'actor', 'id': actor_id} if actor_id is not None else {'type': 'task', 'id': task_id}
     )
     try:
-        json_input = _to_json_input(run_input, content_type)
+        json_input = None if run_input is None else _to_json_input(run_input, content_type)
     except TypeError as exc:
         if require_json_input:
             raise TypeError(
