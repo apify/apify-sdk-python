@@ -1005,7 +1005,7 @@ wheels = [
 
 [[package]]
 name = "crawlee"
-version = "1.11.6"
+version = "1.11.8"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "async-timeout" },
@@ -1021,9 +1021,9 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "yarl" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/a5/d7/ecd1ab7bda8a2f3b666e90d67c3337d26abaaa9fc27b5f929cbc12fbca2f/crawlee-1.11.6.tar.gz", hash = "sha256:e4ab90e9982507c3ec22baefe984a42ee97772d554d65d3b802a437127f37ede", size = 417140, upload-time = "2026-12-11T18:46:41.872Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/43/58/6f1994121d798540ad29f63b147e4c833586e78f3f803763a9fe11b5754c/crawlee-1.11.8.tar.gz", hash = "sha256:5ee5068e19df4066c1963750df7359f237ccd344ca6672055052b9d598fcf5a9", size = 422942, upload-time = "2026-12-18T16:20:45.343Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b2/5b/5668af48a154f4fa3649e7f5888b6e6592620c1828171b01ae99c6c69d49/crawlee-1.11.6-py3-none-any.whl", hash = "sha256:c613c502b146a64d16172b3ffea6f1acf78ad71c77c392a1b2fc066e429ba587", size = 481288, upload-time = "2026-12-11T18:46:40.152Z" },
+    { url = "https://files.pythonhosted.org/packages/d0/e4/c2008af4c12c59e7cbe72410d01ad160dbba0e7d3a73ffb94f1ce29bf3d6/crawlee-1.11.8-py3-none-any.whl", hash = "sha256:f65dfcf91d15a6ca9ef3518f0aedad7d6e32c752fe9437ce1dbd59d9b5de1a49", size = 485638, upload-time = "2026-12-18T16:20:43.714Z" },
 ]
 
 [package.optional-dependencies]
