@@ -279,24 +279,9 @@ jobs:
         run: uv run poe install-dev
 
       - name: Run E2E tests
-        run: uv run poe e2e-tests-cov
+        run: uv run poe e2e-tests
         env:
           APIFY_TEST_USER_API_TOKEN: ${{ secrets.APIFY_TEST_USER_PYTHON_SDK_API_TOKEN }}
-
-      - name: Upload E2E test coverage
-        if: >-
-          ${{
-            matrix.os == 'ubuntu-latest' &&
-            matrix.python-version == '3.15' &&
-            env.CODECOV_TOKEN != ''
-          }}
-        uses: codecov/codecov-action@v7.1.1
-        env:
-          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
-        with:
-          token: ${{ env.CODECOV_TOKEN }}
-          files: coverage-e2e.xml
-          flags: e2e
 
   package_check:
     name: Package check
