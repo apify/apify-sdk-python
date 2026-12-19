@@ -72,6 +72,7 @@ dev = [
     "black>=24.3.0",
     "crawlee[parsel]",
     "griffe",
+    "hypothesis<7.0.0",
     "poethepoet<1.0.0",
     "pre-commit<5.0.0",
     "pydoc-markdown<5.0.0",
@@ -81,6 +82,7 @@ dev = [
     "pytest-timeout<3.0.0",
     "pytest-xdist<4.0.0",
     "pytest<10.0.0",
+    "rfc8785<1.0.0",
     "ruff~=0.17.0",
     "setuptools", # setuptools are used by pytest but not explicitly required
     "ty<2.0.0",

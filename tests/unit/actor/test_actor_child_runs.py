@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import hashlib
 import io
+import json
 import warnings
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -11,6 +12,9 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
+import rfc8785
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from apify_client._models import Run
 from apify_client._resource_clients import RunClientAsync
@@ -1060,6 +1064,57 @@ def test_checksum_is_equal_for_inputs_sent_as_the_same_json(first_input: Any, se
     second = checksum_request(actor_id='some-actor', run_input=second_input)
 
     assert first == second
+
+
+JSON_SCALARS = st.one_of(
+    st.none(),
+    st.booleans(),
+    st.floats(allow_nan=False, allow_infinity=False),
+    st.integers(min_value=-(2**53) + 1, max_value=2**53 - 1),
+    st.text(),
+)
+
+JSON_VALUES = st.recursive(
+    JSON_SCALARS,
+    lambda children: st.lists(children, max_size=5) | st.dictionaries(st.text(), children, max_size=5),
+    max_leaves=20,
+)
+"""JSON values whose numbers fit in an IEEE 754 double, with strings and keys from all of Unicode."""
+
+
+@settings(max_examples=500)
+@given(value=JSON_VALUES)
+def test_canonical_json_matches_rfc_8785_reference(value: Any) -> None:
+    """Any JSON value is serialized exactly as the `rfc8785` reference implementation serializes it."""
+    assert _child_runs._canonical_json(value) == rfc8785.dumps(value).decode()
+
+
+@given(value=st.floats(allow_nan=False, allow_infinity=False))
+def test_canonical_number_reads_back_as_the_same_float(value: float) -> None:
+    """Any finite float is written with digits that parse back to the same float."""
+    assert float(_child_runs._canonical_number(value)) == value
+
+
+@given(
+    value=st.recursive(
+        st.none() | st.booleans() | st.integers() | st.text(),
+        lambda children: st.lists(children, max_size=5) | st.dictionaries(st.text(), children, max_size=5),
+        max_leaves=20,
+    )
+)
+def test_canonical_json_reads_back_as_the_same_value(value: Any) -> None:
+    """A JSON value without floats, with integers of any size, parses back from its canonical JSON to an equal value."""
+    assert json.loads(_child_runs._canonical_json(value)) == value
+
+
+@given(data=st.data(), items=st.dictionaries(st.text(), JSON_SCALARS, max_size=8))
+def test_checksum_does_not_depend_on_key_order(data: st.DataObject, items: dict[str, Any]) -> None:
+    """Inputs with the same keys and values in any order have the same checksum."""
+    shuffled = dict(data.draw(st.permutations(list(items.items()))))
+
+    assert checksum_request(actor_id='some-actor', run_input=shuffled) == checksum_request(
+        actor_id='some-actor', run_input=items
+    )
 
 
 def test_checksum_differs_for_actor_and_task_with_the_same_id() -> None:
