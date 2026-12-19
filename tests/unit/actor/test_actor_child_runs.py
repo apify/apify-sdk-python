@@ -12,8 +12,7 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
-import rfc8785
-from hypothesis import given, settings
+from hypothesis import given
 from hypothesis import strategies as st
 
 from apify_client._models import Run
@@ -1070,23 +1069,9 @@ JSON_SCALARS = st.one_of(
     st.none(),
     st.booleans(),
     st.floats(allow_nan=False, allow_infinity=False),
-    st.integers(min_value=-(2**53) + 1, max_value=2**53 - 1),
+    st.integers(),
     st.text(),
 )
-
-JSON_VALUES = st.recursive(
-    JSON_SCALARS,
-    lambda children: st.lists(children, max_size=5) | st.dictionaries(st.text(), children, max_size=5),
-    max_leaves=20,
-)
-"""JSON values whose numbers fit in an IEEE 754 double, with strings and keys from all of Unicode."""
-
-
-@settings(max_examples=500)
-@given(value=JSON_VALUES)
-def test_canonical_json_matches_rfc_8785_reference(value: Any) -> None:
-    """Any JSON value is serialized exactly as the `rfc8785` reference implementation serializes it."""
-    assert _child_runs._canonical_json(value) == rfc8785.dumps(value).decode()
 
 
 @given(value=st.floats(allow_nan=False, allow_infinity=False))

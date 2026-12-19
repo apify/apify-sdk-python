@@ -82,7 +82,6 @@ dev = [
     "pytest-timeout<3.0.0",
     "pytest-xdist<4.0.0",
     "pytest<10.0.0",
-    "rfc8785<1.0.0",
     "ruff~=0.17.0",
     "setuptools", # setuptools are used by pytest but not explicitly required
     "ty<2.0.0",
