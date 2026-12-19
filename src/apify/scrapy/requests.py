@@ -249,9 +249,10 @@ def to_scrapy_request(apify_request: ApifyRequest, spider: Spider) -> ScrapyRequ
     scrapy_request.meta['apify_request_unique_key'] = apify_request.unique_key
     scrapy_request.meta['apify_request_fingerprint'] = _compute_fingerprint(scrapy_request)
 
-    # Add optional 'headers' field
+    # Add optional 'headers' field. `Headers.update()` normalizes the header names, so an Apify header replaces the
+    # Scrapy header of the same name in any letter case.
     if apify_request.headers:
-        scrapy_request.headers |= Headers(apify_request.headers)
+        scrapy_request.headers.update(apify_request.headers)
 
     # Add optional 'userData' field
     if apify_request.user_data:
