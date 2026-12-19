@@ -18,6 +18,7 @@ from apify_client.errors import ApifyApiError, NotFoundError
 from crawlee import service_locator
 from crawlee.events import Event, EventAbortingData, EventPersistStateData
 
+from ..._utils import poll_until_condition
 from apify import Actor, Configuration, Webhook, _child_runs
 from apify._actor import _ActorType
 from apify._child_runs import (
@@ -3047,18 +3048,20 @@ async def test_concurrency_limit_counts_a_run_whose_fetch_fails(
     patch_start(apify_client_async_patcher)
     apify_client_async_patcher.patch('run', 'get', replacement_method=Mock(side_effect=api_error(500)))
     await seed_earlier_process_run()
+    warning = 'Failed to fetch child run "run:old-run" for the concurrency limit'
 
     async with Actor(max_concurrent_child_runs=1):
         start = asyncio.create_task(Actor.start('some-actor', {'name': 'new'}))
-        await asyncio.sleep(0.1)
-        is_waiting = not start.done()
+        # The start decides whether to wait only after the fetch fails, which the warning marks.
+        await poll_until_condition(lambda: warning in caplog.text, timeout=5, poll_interval=0.01)
+        finished, _ = await asyncio.wait({start}, timeout=0.1)
         start.cancel()
         with pytest.raises(asyncio.CancelledError):
             await start
 
-    assert is_waiting
+    assert warning in caplog.text
+    assert not finished
     assert started_names(apify_client_async_patcher) == []
-    assert 'Failed to fetch child run "run:old-run" for the concurrency limit' in caplog.text
 
 
 async def test_concurrency_limit_fetches_stale_status_of_a_run(
