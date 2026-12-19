@@ -270,7 +270,10 @@ def test_binary_body_round_trips(spider: Spider) -> None:
 
 def test_headers_stay_the_same_across_request_queue_passes(spider: Spider) -> None:
     """A request passed through the RQ several times keeps each header once, with its original value."""
-    scrapy_request = Request(url='https://example.com', headers={'X-Custom': 'value', 'accept': 'text/html'})
+    scrapy_request = Request(
+        url='https://example.com',
+        headers={'X-Custom': 'value', 'accept': 'text/html', 'Cookie': ['a=1', 'b=2']},
+    )
     expected_headers = dict(scrapy_request.headers.items())
 
     for _ in range(3):
@@ -280,6 +283,17 @@ def test_headers_stay_the_same_across_request_queue_passes(spider: Spider) -> No
         scrapy_request = to_scrapy_request(stored_request, spider)
 
         assert dict(scrapy_request.headers.items()) == expected_headers
+
+
+def test_apify_header_with_a_new_value_replaces_the_stored_header(spider: Spider) -> None:
+    """An Apify request header whose value differs from the stored Scrapy header replaces it, in any letter case."""
+    apify_request = to_apify_request(Request(url='https://example.com', headers={'X-Custom': 'old'}), spider)
+    assert apify_request is not None
+    apify_request.headers = HttpHeaders({'x-custom': 'new'})
+
+    scrapy_request = to_scrapy_request(apify_request, spider)
+
+    assert dict(scrapy_request.headers.items()) == {b'X-Custom': [b'new']}
 
 
 def test_binary_headers_round_trip_and_request_not_dropped(spider: Spider) -> None:
