@@ -4,7 +4,7 @@ from copy import deepcopy
 from typing import TYPE_CHECKING, Any, get_args
 
 import pytest
-from hypothesis import assume, given, settings
+from hypothesis import given, settings
 from hypothesis import strategies as st
 from scrapy import Request, Spider
 from scrapy.downloadermiddlewares.retry import get_retry_request
@@ -122,7 +122,7 @@ def pass_through_request_queue(scrapy_request: Request, spider: Spider) -> tuple
 @settings(max_examples=200)
 @given(scrapy_request=SCRAPY_REQUESTS)
 def test_request_passed_through_request_queue_keeps_its_fields(scrapy_request: Request) -> None:
-    """A Scrapy request passed through the RQ keeps its URL, method, body, meta, and callback kwargs."""
+    """A Scrapy request passed through the RQ keeps its URL, method, body, meta, callback kwargs, and `dont_filter`."""
     _, restored = pass_through_request_queue(scrapy_request, DummySpider())
 
     assert restored.url == scrapy_request.url
@@ -140,7 +140,7 @@ def test_request_passed_through_request_queue_repeatedly_is_stored_the_same(
 ) -> None:
     """A filtered request passed through the RQ unchanged keeps its unique key and user data, and is stored the same."""
     # A request with `dont_filter` gets a new random unique key on each pass, so that it is always enqueued.
-    assume(not scrapy_request.dont_filter)
+    scrapy_request = scrapy_request.replace(dont_filter=False)
     scrapy_request.meta['userData'] = user_data
     spider = DummySpider()
     first_stored, restored = pass_through_request_queue(scrapy_request, spider)
@@ -161,7 +161,7 @@ def test_conversion_does_not_change_the_spider_request(scrapy_request: Request, 
     scrapy_request.meta['userData'] = user_data
     meta_before = deepcopy(scrapy_request.meta)
 
-    to_apify_request(scrapy_request, DummySpider())
+    assert to_apify_request(scrapy_request, DummySpider()) is not None
 
     assert scrapy_request.meta == meta_before
 
@@ -170,7 +170,7 @@ def test_conversion_does_not_change_the_spider_request(scrapy_request: Request, 
 @given(scrapy_request=SCRAPY_REQUESTS, new_url=URLS)
 def test_redirected_request_gets_the_unique_key_of_a_new_request(scrapy_request: Request, new_url: str) -> None:
     """A request from the RQ moved to another URL gets the unique key that a new request to that URL would get."""
-    assume(not scrapy_request.dont_filter)
+    scrapy_request = scrapy_request.replace(dont_filter=False)
     spider = DummySpider()
     _, restored = pass_through_request_queue(scrapy_request, spider)
     redirected = restored.replace(url=new_url)
