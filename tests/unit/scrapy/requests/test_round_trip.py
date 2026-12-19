@@ -13,6 +13,7 @@ from scrapy.utils.test import get_crawler
 
 from crawlee._types import HttpMethod
 
+from ...._utils import JSON_VALUES
 from apify import Request as ApifyRequest
 from apify.scrapy.requests import to_apify_request, to_scrapy_request
 
@@ -84,12 +85,6 @@ URLS = st.builds(
     st.lists(st.sampled_from(URL_PATH_PIECES), max_size=10).map(''.join),
 )
 """HTTP(S) URLs with characters that need percent-encoding, a query or a fragment."""
-
-JSON_VALUES = st.recursive(
-    st.none() | st.booleans() | st.integers() | st.floats(allow_nan=False, allow_infinity=False) | st.text(),
-    lambda children: st.lists(children, max_size=3) | st.dictionaries(st.text(), children, max_size=3),
-    max_leaves=10,
-)
 
 RESERVED_META_KEYS = {'userData', 'apify_request_unique_key', 'apify_request_fingerprint'}
 

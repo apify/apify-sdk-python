@@ -8,7 +8,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from .._utils import PRIVATE_KEY, PUBLIC_KEY
+from .._utils import JSON_VALUES, PRIVATE_KEY, PUBLIC_KEY
 from apify._consts import ENCRYPTED_JSON_VALUE_PREFIX, ENCRYPTED_STRING_VALUE_PREFIX
 from apify._crypto import (
     CHARSET,
@@ -214,13 +214,6 @@ def test_decrypt_input_secrets_non_dict(value: object) -> None:
         assert result is None
     else:
         assert result == value
-
-
-JSON_VALUES = st.recursive(
-    st.none() | st.booleans() | st.integers() | st.floats(allow_nan=False, allow_infinity=False) | st.text(),
-    lambda children: st.lists(children, max_size=3) | st.dictionaries(st.text(), children, max_size=3),
-    max_leaves=10,
-)
 
 
 def decode_base62(text: str) -> int:

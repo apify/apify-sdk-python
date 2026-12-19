@@ -8,6 +8,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 from pydantic import BaseModel, ConfigDict, Field
 
+from ..._utils import JSON_VALUES
 from apify.scrapy._serialization import _MAX_ERROR_VALUE_REPR_LEN, decode_from_json, encode_to_json
 
 
@@ -149,13 +150,6 @@ def test_decode_rejects_non_base64_header_value() -> None:
     """A non-base64 header value is rejected loudly rather than silently decoded to garbage."""
     with pytest.raises(ValueError, match='base64'):
         decode_from_json('{"headers": {"X-Test": ["not valid base64 !!!"]}}')
-
-
-JSON_VALUES = st.recursive(
-    st.none() | st.booleans() | st.integers() | st.floats(allow_nan=False, allow_infinity=False) | st.text(),
-    lambda children: st.lists(children, max_size=3) | st.dictionaries(st.text(), children, max_size=3),
-    max_leaves=10,
-)
 
 
 @given(
