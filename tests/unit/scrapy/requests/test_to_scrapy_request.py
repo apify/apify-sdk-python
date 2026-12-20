@@ -268,6 +268,43 @@ def test_binary_body_round_trips(spider: Spider) -> None:
     assert restored.headers.get('Content-Type') == b'application/octet-stream'
 
 
+def test_headers_stay_the_same_across_request_queue_passes(spider: Spider) -> None:
+    """A request passed through the RQ several times keeps each header once, with its original value."""
+    scrapy_request = Request(
+        url='https://example.com',
+        headers={'X-Custom': 'value', 'accept': 'text/html', 'Cookie': ['a=1', 'b=2']},
+    )
+    expected_headers = dict(scrapy_request.headers.items())
+
+    for _ in range(3):
+        apify_request = to_apify_request(scrapy_request, spider)
+        assert apify_request is not None
+        stored_request = ApifyRequest.model_validate_json(apify_request.model_dump_json())
+        scrapy_request = to_scrapy_request(stored_request, spider)
+
+        assert dict(scrapy_request.headers.items()) == expected_headers
+
+
+def test_apify_header_with_a_new_value_replaces_the_stored_header(spider: Spider) -> None:
+    """An Apify request header whose value differs from the stored Scrapy header replaces it, in any letter case."""
+    apify_request = to_apify_request(Request(url='https://example.com', headers={'X-Custom': 'old'}), spider)
+    assert apify_request is not None
+    apify_request.headers = HttpHeaders({'x-custom': 'new'})
+
+    scrapy_request = to_scrapy_request(apify_request, spider)
+
+    assert dict(scrapy_request.headers.items()) == {b'X-Custom': [b'new']}
+
+
+def test_apify_header_with_an_empty_value_is_added(spider: Spider) -> None:
+    """An Apify request header with an empty value is added to a new Scrapy request."""
+    apify_request = ApifyRequest.from_url('https://example.com', headers=HttpHeaders({'Accept-Encoding': ''}))
+
+    scrapy_request = to_scrapy_request(apify_request, spider)
+
+    assert dict(scrapy_request.headers.items()) == {b'accept-encoding': [b'']}
+
+
 def test_binary_headers_round_trip_and_request_not_dropped(spider: Spider) -> None:
     """A request with non-UTF-8 header values is not dropped; the exact header bytes survive the roundtrip."""
     original = Request(

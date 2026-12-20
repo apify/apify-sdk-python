@@ -249,9 +249,14 @@ def to_scrapy_request(apify_request: ApifyRequest, spider: Spider) -> ScrapyRequ
     scrapy_request.meta['apify_request_unique_key'] = apify_request.unique_key
     scrapy_request.meta['apify_request_fingerprint'] = _compute_fingerprint(scrapy_request)
 
-    # Add optional 'headers' field
-    if apify_request.headers:
-        scrapy_request.headers |= Headers(apify_request.headers)
+    # Add optional 'headers' field. `to_apify_request` joins the values of each header with ',', so a header is set only
+    # when it is missing or its value differs. A restored request keeps its exact header values, such as a `Cookie`
+    # header with several values.
+    for name, value in apify_request.headers.items():
+        encoded_value = value.encode(scrapy_request.headers.encoding)
+        stored_value = b','.join(scrapy_request.headers.getlist(name))
+        if name not in scrapy_request.headers or stored_value != encoded_value:
+            scrapy_request.headers[name] = encoded_value
 
     # Add optional 'userData' field
     if apify_request.user_data:
