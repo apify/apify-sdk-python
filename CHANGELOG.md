@@ -6,6 +6,11 @@ All notable changes to this project will be documented in this file.
 
 ## 4.4.1 - **not yet released**
 
+### 🐛 Bug Fixes
+
+- Treat empty env vars as unset in `Configuration` ([#1337](https://github.com/apify/apify-sdk-python/pull/1337)) ([8fa31f7](https://github.com/apify/apify-sdk-python/commit/8fa31f75f886185e633a57b1c5f4e644df937d5b)) by [@vdusek](https://github.com/vdusek)
+- **scrapy:** Stop sending duplicate request headers ([#1342](https://github.com/apify/apify-sdk-python/pull/1342)) ([673b454](https://github.com/apify/apify-sdk-python/commit/673b454026b7e84c44b4848fded7203c221b2c49)) by [@vdusek](https://github.com/vdusek)
+
 <!-- git-cliff-unreleased-end -->
 
 ## [4.4.0](https://github.com/apify/apify-sdk-python/releases/tag/v4.4.0) (2026-12-16)
