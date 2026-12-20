@@ -296,6 +296,15 @@ def test_apify_header_with_a_new_value_replaces_the_stored_header(spider: Spider
     assert dict(scrapy_request.headers.items()) == {b'X-Custom': [b'new']}
 
 
+def test_apify_header_with_an_empty_value_is_added(spider: Spider) -> None:
+    """An Apify request header with an empty value is added to a new Scrapy request."""
+    apify_request = ApifyRequest.from_url('https://example.com', headers=HttpHeaders({'Accept-Encoding': ''}))
+
+    scrapy_request = to_scrapy_request(apify_request, spider)
+
+    assert dict(scrapy_request.headers.items()) == {b'accept-encoding': [b'']}
+
+
 def test_binary_headers_round_trip_and_request_not_dropped(spider: Spider) -> None:
     """A request with non-UTF-8 header values is not dropped; the exact header bytes survive the roundtrip."""
     original = Request(
