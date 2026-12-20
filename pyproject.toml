@@ -72,6 +72,7 @@ dev = [
     "black>=24.3.0",
     "crawlee[parsel]",
     "griffe",
+    "hypothesis<7.0.0",
     "poethepoet<1.0.0",
     "pre-commit<5.0.0",
     "pydoc-markdown<5.0.0",
