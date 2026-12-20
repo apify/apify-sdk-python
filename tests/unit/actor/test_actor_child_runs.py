@@ -1080,6 +1080,7 @@ def test_canonical_number_reads_back_as_the_same_float(value: float) -> None:
     assert float(_child_runs._canonical_number(value)) == value
 
 
+# Floats are left out: canonical JSON writes a float such as `1e20` without a fraction, so it reads back as an `int`.
 @given(
     value=st.recursive(
         st.none() | st.booleans() | st.integers() | st.text(),
