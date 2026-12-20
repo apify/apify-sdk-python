@@ -652,3 +652,31 @@ async def test_actor_sequential_contexts(*, first_with_call: bool, second_with_c
 
     # The mock should have been called twice, once in each context.
     assert mock.call_count == 2
+
+
+@pytest.mark.parametrize(
+    ('param_name', 'value'),
+    [
+        pytest.param('exit_code', 1, id='exit-code'),
+        pytest.param('status_message', 'done', id='status-message'),
+    ],
+)
+@pytest.mark.parametrize(
+    'via_instance',
+    [
+        pytest.param(False, id='class'),
+        pytest.param(True, id='instance'),
+    ],
+)
+def test_actor_constructor_rejects_exit_code_and_status_message(
+    *,
+    via_instance: bool,
+    param_name: str,
+    value: Any,
+) -> None:
+    """Actor constructor and instance call reject `exit_code` and `status_message`."""
+    with pytest.raises(TypeError, match=f"unexpected keyword argument '{param_name}'"):
+        if via_instance:
+            _ActorType()(**{param_name: value})
+        else:
+            _ActorType(**{param_name: value})

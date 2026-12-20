@@ -192,8 +192,6 @@ class _ActorType:
         *,
         configure_logging: bool = True,
         exit_process: bool | None = None,
-        exit_code: int = 0,
-        status_message: str | None = None,
         event_listeners_timeout: timedelta | None = EVENT_LISTENERS_TIMEOUT,
         cleanup_timeout: timedelta = timedelta(seconds=30),
         track_child_runs: bool = True,
@@ -207,8 +205,6 @@ class _ActorType:
             configure_logging: Whether to set up the default logging configuration.
             exit_process: Whether the Actor should call `sys.exit` when the context manager exits.
                 Defaults to True, except in IPython and Scrapy environments.
-            exit_code: The exit code the Actor should use when exiting.
-            status_message: Final status message to display upon Actor termination.
             event_listeners_timeout: Maximum time to wait for Actor event listeners to complete before exiting.
             cleanup_timeout: Maximum time to wait for cleanup tasks to finish.
             track_child_runs: Whether to record every run started by `Actor.start`, `Actor.call`, `Actor.start_task`
@@ -229,8 +225,8 @@ class _ActorType:
         self._configuration = configuration
         self._configure_logging = configure_logging
         self._exit_process = self._get_default_exit_process() if exit_process is None else exit_process
-        self._exit_code = exit_code
-        self._status_message = status_message
+        self._exit_code = 0
+        self._status_message: str | None = None
         self._event_listeners_timeout = event_listeners_timeout
         self._cleanup_timeout = cleanup_timeout
 
@@ -493,9 +489,7 @@ class _ActorType:
         *,
         configure_logging: bool = True,
         exit_process: bool | None = None,
-        exit_code: int = 0,
         event_listeners_timeout: timedelta | None = EVENT_LISTENERS_TIMEOUT,
-        status_message: str | None = None,
         cleanup_timeout: timedelta = timedelta(seconds=30),
         track_child_runs: bool = True,
         disable_excessive_child_run_warning: bool = False,
@@ -509,9 +503,7 @@ class _ActorType:
             configuration=configuration,
             configure_logging=configure_logging,
             exit_process=exit_process,
-            exit_code=exit_code,
             event_listeners_timeout=event_listeners_timeout,
-            status_message=status_message,
             cleanup_timeout=cleanup_timeout,
             track_child_runs=track_child_runs,
             disable_excessive_child_run_warning=disable_excessive_child_run_warning,
