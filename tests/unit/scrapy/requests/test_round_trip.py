@@ -90,6 +90,12 @@ RESERVED_META_KEYS = {'userData', 'apify_request_unique_key', 'apify_request_fin
 
 META = st.dictionaries(st.text().filter(lambda key: key not in RESERVED_META_KEYS), JSON_VALUES, max_size=4)
 
+# `label` and `__crawlee` are fields of crawlee `UserData`, and `to_apify_request` stores the Scrapy request under
+# `scrapy_request`.
+RESERVED_USER_DATA_KEYS = {'label', '__crawlee', 'scrapy_request'}
+
+USER_DATA = st.dictionaries(st.text().filter(lambda key: key not in RESERVED_USER_DATA_KEYS), JSON_VALUES, max_size=4)
+
 SCRAPY_REQUESTS = st.builds(
     Request,
     url=URLS,
@@ -129,7 +135,7 @@ def test_request_passed_through_request_queue_keeps_its_fields(scrapy_request: R
 
 
 @settings(max_examples=200)
-@given(scrapy_request=SCRAPY_REQUESTS, user_data=st.dictionaries(st.text(), JSON_VALUES, max_size=4))
+@given(scrapy_request=SCRAPY_REQUESTS, user_data=USER_DATA)
 def test_request_passed_through_request_queue_repeatedly_is_stored_the_same(
     scrapy_request: Request, user_data: dict[str, Any]
 ) -> None:
@@ -150,7 +156,7 @@ def test_request_passed_through_request_queue_repeatedly_is_stored_the_same(
 
 
 @settings(max_examples=200)
-@given(scrapy_request=SCRAPY_REQUESTS, user_data=st.dictionaries(st.text(), JSON_VALUES, max_size=4))
+@given(scrapy_request=SCRAPY_REQUESTS, user_data=USER_DATA)
 def test_conversion_does_not_change_the_spider_request(scrapy_request: Request, user_data: dict[str, Any]) -> None:
     """Converting a Scrapy request to an Apify request leaves its `meta` and `userData` unchanged."""
     scrapy_request.meta['userData'] = user_data
