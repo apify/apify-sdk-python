@@ -1154,3 +1154,5 @@ async def test_push_data_limit_pushes_the_most_items_that_fit_the_budget(
         return
     assert limit == items_count or (limit + 1) * item_price > remaining_budget
     assert limit * item_price <= max(remaining_budget, Decimal(0)) or (limit == 1 and remaining_budget >= 0)
+    if items_count and remaining_budget >= 0:
+        assert limit >= 1
