@@ -1142,6 +1142,32 @@ def test_checksum_leaves_out_input_not_sent_as_json(
 
 
 @pytest.mark.parametrize(
+    'content_type',
+    [
+        pytest.param('text/plain', id='text'),
+        pytest.param('application/octet-stream', id='binary'),
+    ],
+)
+@pytest.mark.parametrize(
+    'require_json_input',
+    [
+        pytest.param(False, id='explicit-run-name'),
+        pytest.param(True, id='implicit-run-name'),
+    ],
+)
+def test_checksum_leaves_out_missing_input_whatever_its_content_type(
+    *, content_type: str, require_json_input: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A missing input is left out of the checksum without a warning, also under a content type that is not JSON."""
+    checksum = checksum_request(
+        actor_id='some-actor', content_type=content_type, run_name='scrape-eu', require_json_input=require_json_input
+    )
+
+    assert checksum == checksum_request(actor_id='some-actor')
+    assert 'is not JSON' not in caplog.text
+
+
+@pytest.mark.parametrize(
     'run_input',
     [
         pytest.param('{"b": 2, "a": 1}', id='string'),
