@@ -10,6 +10,7 @@ All notable changes to this project will be documented in this file.
 
 - Treat empty env vars as unset in `Configuration` ([#1337](https://github.com/apify/apify-sdk-python/pull/1337)) ([8fa31f7](https://github.com/apify/apify-sdk-python/commit/8fa31f75f886185e633a57b1c5f4e644df937d5b)) by [@vdusek](https://github.com/vdusek)
 - **scrapy:** Stop sending duplicate request headers ([#1342](https://github.com/apify/apify-sdk-python/pull/1342)) ([673b454](https://github.com/apify/apify-sdk-python/commit/673b454026b7e84c44b4848fded7203c221b2c49)) by [@vdusek](https://github.com/vdusek)
+- Ignore the content type of a missing child run input ([#1332](https://github.com/apify/apify-sdk-python/pull/1332)) ([2b607e1](https://github.com/apify/apify-sdk-python/commit/2b607e16582a6fd5857eee80716b69cc81da0113)) by [@barjin](https://github.com/barjin)
 
 <!-- git-cliff-unreleased-end -->
 
