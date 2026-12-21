@@ -1,17 +1,15 @@
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
 
 from apify_client import ApifyClientAsync
 
 from apify._configuration import Configuration
 from apify._consts import ApifyEnvVars
 from apify.storage_clients._apify._alias_resolving import AliasResolver
-
-if TYPE_CHECKING:
-    import pytest
 
 
 def _api_client() -> ApifyClientAsync:
@@ -302,3 +300,42 @@ def test_storage_key_uses_token_without_user_id(monkeypatch: pytest.MonkeyPatch)
     )._storage_key
 
     assert key_1 != key_2
+
+
+async def test_resolve_id_falls_back_to_stored_mapping_for_alias_missing_in_configuration() -> None:
+    """An alias that the platform's storage mapping does not list is resolved from the stored alias mapping."""
+    configuration = Configuration(
+        token='test-token',
+        actor_storages={
+            'datasets': {'other': 'other-dataset-id'},
+            'request_queues': {},
+            'key_value_stores': {},
+        },
+    )
+    resolver = AliasResolver(
+        storage_type='Dataset', alias='my-alias', configuration=configuration, api_client=_api_client()
+    )
+    AliasResolver._alias_map = {resolver._storage_key: 'stored-dataset-id'}
+
+    assert await resolver.resolve_id() == 'stored-dataset-id'
+
+
+async def test_resolve_id_without_token_raises() -> None:
+    """Resolving an alias needs a token, since the stored mapping key is derived from the credentials."""
+    resolver = AliasResolver(
+        storage_type='Dataset', alias='my-alias', configuration=Configuration(token=None), api_client=_api_client()
+    )
+
+    with pytest.raises(ValueError, match=r"'Configuration.api_public_base_url' and 'Configuration.token' must be set"):
+        await resolver.resolve_id()
+
+
+async def test_resolve_id_on_platform_without_default_kvs_raises() -> None:
+    """On the platform, the alias mapping is read from the default key-value store, so its ID must be set."""
+    configuration = Configuration(is_at_home=True, token='test-token', default_key_value_store_id=None)
+    resolver = AliasResolver(
+        storage_type='Dataset', alias='my-alias', configuration=configuration, api_client=_api_client()
+    )
+
+    with pytest.raises(ValueError, match=r"'Configuration.default_key_value_store_id' must be set"):
+        await resolver.resolve_id()

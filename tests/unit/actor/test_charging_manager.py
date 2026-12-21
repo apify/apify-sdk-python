@@ -7,6 +7,8 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from apify_client._models import ActorChargeEvent, PayPerEventActorPricingInfo
 from crawlee import service_locator
@@ -1045,3 +1047,112 @@ async def test_malformed_persisted_state_is_reported(mock_client: MagicMock) -> 
     with pytest.raises(ValueError, match='is malformed'):
         async with cm:
             pass
+
+
+EVENT_NAMES = ['search', 'scrape', 'apify-default-dataset-item']
+
+EVENT_PRICES = st.dictionaries(
+    st.sampled_from(EVENT_NAMES), st.decimals(min_value=0, max_value=10, places=5), min_size=1
+)
+"""Event prices of up to 5 decimal places, some of them zero. A local run prices an event without a price at $1."""
+
+BUDGETS = st.decimals(min_value=0, max_value=1000, places=2)
+
+CHARGED_COUNTS = st.dictionaries(st.sampled_from(EVENT_NAMES), st.integers(min_value=0, max_value=10_000))
+
+
+def local_event_price(prices: dict[str, Decimal], event_name: str) -> Decimal:
+    """Return the price of an event in a local run, where an event without a price costs $1."""
+    return prices.get(event_name, Decimal(1))
+
+
+def assert_count_is_the_most_that_fits(count: int | None, price: Decimal, remaining_budget: Decimal) -> None:
+    """Assert that `count` events of `price` fit in the remaining budget, and one more event would not."""
+    if not price:
+        assert count is None
+        return
+    assert count is not None
+    assert count * price <= max(remaining_budget, Decimal(0))
+    assert (count + 1) * price > remaining_budget
+
+
+@settings(max_examples=100, deadline=None)
+@given(
+    prices=EVENT_PRICES,
+    max_total_charge_usd=BUDGETS,
+    charges=st.lists(st.tuples(st.sampled_from(EVENT_NAMES), st.integers(min_value=0, max_value=1000)), max_size=8),
+)
+async def test_charges_report_the_most_events_that_fit_the_budget(
+    prices: dict[str, Decimal], max_total_charge_usd: Decimal, charges: list[tuple[str, int]]
+) -> None:
+    """Each charge reports as many of its events as fit the remaining budget, and counts all of them."""
+    config = _make_config(
+        test_pay_per_event=True,
+        actor_pricing_info=_make_ppe_pricing_info(prices),
+        charged_event_counts={},
+        max_total_charge_usd=max_total_charge_usd,
+    )
+    cm = ChargingManagerImplementation(config, MagicMock())
+
+    async with cm:
+        for event_name, count in charges:
+            price = local_event_price(prices, event_name)
+            remaining_budget = max_total_charge_usd - cm.calculate_total_charged_amount()
+            counted_before = cm.get_charged_event_count(event_name)
+
+            result = await cm.charge(event_name, count=count)
+
+            if count * price <= remaining_budget or not price:
+                assert result.charged_count == count
+            else:
+                assert_count_is_the_most_that_fits(result.charged_count, price, remaining_budget)
+            assert cm.get_charged_event_count(event_name) == counted_before + count
+            remaining_after = max_total_charge_usd - cm.calculate_total_charged_amount()
+            for chargeable_event, chargeable_count in result.chargeable_within_limit.items():
+                price_of_chargeable = local_event_price(prices, chargeable_event)
+                assert_count_is_the_most_that_fits(chargeable_count, price_of_chargeable, remaining_after)
+
+
+@settings(max_examples=200, deadline=None)
+@given(
+    prices=EVENT_PRICES,
+    max_total_charge_usd=BUDGETS,
+    charged_event_counts=CHARGED_COUNTS,
+    items_count=st.integers(min_value=0, max_value=10_000),
+    event_name=st.sampled_from(['search', 'scrape']),
+    is_default_dataset=st.booleans(),
+)
+async def test_push_data_limit_pushes_the_most_items_that_fit_the_budget(
+    *,
+    prices: dict[str, Decimal],
+    max_total_charge_usd: Decimal,
+    charged_event_counts: dict[str, int],
+    items_count: int,
+    event_name: str,
+    is_default_dataset: bool,
+) -> None:
+    """The push limit allows the most items that fit the budget, plus one item while the budget is not exceeded."""
+    config = _make_config(
+        test_pay_per_event=True,
+        actor_pricing_info=_make_ppe_pricing_info(prices),
+        charged_event_counts=charged_event_counts,
+        max_total_charge_usd=max_total_charge_usd,
+    )
+    cm = ChargingManagerImplementation(config, MagicMock())
+
+    async with cm:
+        remaining_budget = max_total_charge_usd - cm.calculate_total_charged_amount()
+        limit = cm.compute_push_data_limit(items_count, event_name, is_default_dataset=is_default_dataset)
+
+    item_price = local_event_price(prices, event_name)
+    if is_default_dataset:
+        item_price += local_event_price(prices, 'apify-default-dataset-item')
+
+    assert 0 <= limit <= items_count
+    if not item_price:
+        assert limit == items_count
+        return
+    assert limit == items_count or (limit + 1) * item_price > remaining_budget
+    assert limit * item_price <= max(remaining_budget, Decimal(0)) or (limit == 1 and remaining_budget >= 0)
+    if items_count and remaining_budget >= 0:
+        assert limit >= 1

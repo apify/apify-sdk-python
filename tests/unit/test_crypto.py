@@ -1,14 +1,21 @@
 from __future__ import annotations
 
 import base64
+import json
+from typing import Any
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
-from .._utils import PRIVATE_KEY, PUBLIC_KEY
+from .._utils import JSON_VALUES, PRIVATE_KEY, PUBLIC_KEY
+from apify._consts import ENCRYPTED_JSON_VALUE_PREFIX, ENCRYPTED_STRING_VALUE_PREFIX
 from apify._crypto import (
+    CHARSET,
     _load_public_key,
     create_hmac_signature,
     crypto_random_object_id,
+    decrypt_input_secrets,
     encode_base62,
     load_private_key,
     private_decrypt,
@@ -207,3 +214,71 @@ def test_decrypt_input_secrets_non_dict(value: object) -> None:
         assert result is None
     else:
         assert result == value
+
+
+def decode_base62(text: str) -> int:
+    """Decode a base62 string made by `encode_base62`."""
+    number = 0
+    for char in text:
+        number = number * 62 + CHARSET.index(char)
+    return number
+
+
+@given(value=st.text())
+def test_encrypted_text_decrypts_to_the_same_text(value: str) -> None:
+    """Any text encrypted with the public key decrypts back to the same text with the private key."""
+    encrypted = public_encrypt(value, public_key=PUBLIC_KEY)
+
+    assert private_decrypt(**encrypted, private_key=PRIVATE_KEY) == value
+
+
+@given(
+    plain_values=st.dictionaries(st.text(), JSON_VALUES, max_size=3),
+    string_secrets=st.dictionaries(st.text(), st.text(), max_size=3),
+    json_secrets=st.dictionaries(st.text(), JSON_VALUES, max_size=3),
+    schema_hash=st.one_of(
+        st.none(), st.binary(min_size=1, max_size=16).map(lambda data: base64.b64encode(data).decode())
+    ),
+)
+def test_input_secrets_decrypt_to_their_values(
+    *,
+    plain_values: dict[str, Any],
+    string_secrets: dict[str, str],
+    json_secrets: dict[str, Any],
+    schema_hash: str | None,
+) -> None:
+    """An input with encrypted string and JSON secrets decrypts to the secret values, and other values stay the same."""
+    hash_part = f'{schema_hash}:' if schema_hash else ''
+
+    def encrypt_secret(prefix: str, value: str) -> str:
+        encrypted = public_encrypt(value, public_key=PUBLIC_KEY)
+        return f'{prefix}:{hash_part}{encrypted["encrypted_password"]}:{encrypted["encrypted_value"]}'
+
+    input_data = {f'plain-{key}': value for key, value in plain_values.items()}
+    expected = dict(input_data)
+    for key, value in string_secrets.items():
+        input_data[f'string-{key}'] = encrypt_secret(ENCRYPTED_STRING_VALUE_PREFIX, value)
+        expected[f'string-{key}'] = value
+    for key, value in json_secrets.items():
+        input_data[f'json-{key}'] = encrypt_secret(ENCRYPTED_JSON_VALUE_PREFIX, json.dumps(value))
+        expected[f'json-{key}'] = value
+
+    assert decrypt_input_secrets(PRIVATE_KEY, input_data) == expected
+
+
+@given(number=st.integers(min_value=0))
+def test_base62_encodes_each_number_differently(number: int) -> None:
+    """Any non-negative number is written in base62 without leading zeros and decodes back to the same number."""
+    encoded = encode_base62(number)
+
+    assert encoded == '0' or not encoded.startswith('0')
+    assert decode_base62(encoded) == number
+
+
+@given(secret_key=st.text(), message=st.text())
+def test_hmac_signature_is_short_and_alphanumeric(secret_key: str, message: str) -> None:
+    """The HMAC signature of any key and message is at most 21 alphanumeric characters, which fits 120 bits."""
+    signature = create_hmac_signature(secret_key, message)
+
+    assert 1 <= len(signature) <= 21
+    assert set(signature) <= set(CHARSET)

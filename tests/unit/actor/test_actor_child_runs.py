@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import hashlib
 import io
+import json
 import warnings
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -11,6 +12,8 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from apify_client._models import Run
 from apify_client._resource_clients import RunClientAsync
@@ -18,6 +21,7 @@ from apify_client.errors import ApifyApiError, NotFoundError
 from crawlee import service_locator
 from crawlee.events import Event, EventAbortingData, EventPersistStateData
 
+from ..._utils import poll_until_condition
 from apify import Actor, Configuration, Webhook, _child_runs
 from apify._actor import _ActorType
 from apify._child_runs import (
@@ -1059,6 +1063,44 @@ def test_checksum_is_equal_for_inputs_sent_as_the_same_json(first_input: Any, se
     second = checksum_request(actor_id='some-actor', run_input=second_input)
 
     assert first == second
+
+
+JSON_SCALARS = st.one_of(
+    st.none(),
+    st.booleans(),
+    st.floats(allow_nan=False, allow_infinity=False),
+    st.integers(),
+    st.text(),
+)
+
+
+@given(value=st.floats(allow_nan=False, allow_infinity=False))
+def test_canonical_number_reads_back_as_the_same_float(value: float) -> None:
+    """Any finite float is written with digits that parse back to the same float."""
+    assert float(_child_runs._canonical_number(value)) == value
+
+
+# Floats are left out: canonical JSON writes a float such as `1e20` without a fraction, so it reads back as an `int`.
+@given(
+    value=st.recursive(
+        st.none() | st.booleans() | st.integers() | st.text(),
+        lambda children: st.lists(children, max_size=5) | st.dictionaries(st.text(), children, max_size=5),
+        max_leaves=20,
+    )
+)
+def test_canonical_json_reads_back_as_the_same_value(value: Any) -> None:
+    """A JSON value without floats, with integers of any size, parses back from its canonical JSON to an equal value."""
+    assert json.loads(_child_runs._canonical_json(value)) == value
+
+
+@given(data=st.data(), items=st.dictionaries(st.text(), JSON_SCALARS, max_size=8))
+def test_checksum_does_not_depend_on_key_order(data: st.DataObject, items: dict[str, Any]) -> None:
+    """Inputs with the same keys and values in any order have the same checksum."""
+    shuffled = dict(data.draw(st.permutations(list(items.items()))))
+
+    assert checksum_request(actor_id='some-actor', run_input=shuffled) == checksum_request(
+        actor_id='some-actor', run_input=items
+    )
 
 
 def test_checksum_differs_for_actor_and_task_with_the_same_id() -> None:
@@ -3073,18 +3115,20 @@ async def test_concurrency_limit_counts_a_run_whose_fetch_fails(
     patch_start(apify_client_async_patcher)
     apify_client_async_patcher.patch('run', 'get', replacement_method=Mock(side_effect=api_error(500)))
     await seed_earlier_process_run()
+    warning = 'Failed to fetch child run "run:old-run" for the concurrency limit'
 
     async with Actor(max_concurrent_child_runs=1):
         start = asyncio.create_task(Actor.start('some-actor', {'name': 'new'}))
-        await asyncio.sleep(0.1)
-        is_waiting = not start.done()
+        # The start decides whether to wait only after the fetch fails, which the warning marks.
+        await poll_until_condition(lambda: warning in caplog.text, timeout=5, poll_interval=0.01)
+        finished, _ = await asyncio.wait({start}, timeout=0.1)
         start.cancel()
         with pytest.raises(asyncio.CancelledError):
             await start
 
-    assert is_waiting
+    assert warning in caplog.text
+    assert not finished
     assert started_names(apify_client_async_patcher) == []
-    assert 'Failed to fetch child run "run:old-run" for the concurrency limit' in caplog.text
 
 
 async def test_concurrency_limit_fetches_stale_status_of_a_run(
