@@ -280,47 +280,54 @@ class ApifyRequestQueueSharedClient:
             if next_request_id is None:
                 return None
 
-        # Make sure the consumer gets the request with a lock window long enough to process it.
-        if not await self._ensure_lock_window(next_request_id, lock_expires_at=lock_expires_at, now=now):
-            self._requests_in_progress.discard(next_request_id)
-            return None
+        try:
+            # Make sure the consumer gets the request with a lock window long enough to process it.
+            if not await self._ensure_lock_window(next_request_id, lock_expires_at=lock_expires_at, now=now):
+                self._requests_in_progress.discard(next_request_id)
+                return None
 
-        request = await self._get_or_hydrate_request(next_request_id)
+            request = await self._get_or_hydrate_request(next_request_id)
 
-        # Handle potential inconsistency where request might not be in the main table yet
-        if request is None:
-            logger.debug(
-                'Cannot find a request from the beginning of queue, will be retried later',
-                extra={'next_request_id': next_request_id},
-            )
+            # Handle potential inconsistency where request might not be in the main table yet
+            if request is None:
+                logger.debug(
+                    'Cannot find a request from the beginning of queue, will be retried later',
+                    extra={'next_request_id': next_request_id},
+                )
+                self._requests_in_progress.discard(next_request_id)
+                # This client still holds the lock, so no head listing returns the request; requeue it locally.
+                self._queue_head.append(next_request_id)
+                return None
+
+            # If the request was already handled, skip it
+            if request.handled_at is not None:
+                logger.debug(
+                    'Request fetched from the beginning of queue was already handled',
+                    extra={'next_request_id': next_request_id},
+                )
+                self._requests_in_progress.discard(next_request_id)
+                return None
+
+            # `_get_or_hydrate_request` may return a request from the queue-head cache, which is populated by
+            # `list_and_lock_head` and only holds a partial request (no user data, no headers). Re-fetch it by ID to
+            # guarantee the caller gets the full request object.
+            request = await self._get_request_by_id(next_request_id)
+            if request is None:
+                logger.debug(
+                    'Request fetched from the beginning of queue was not found in the RQ',
+                    extra={'next_request_id': next_request_id},
+                )
+                self._requests_in_progress.discard(next_request_id)
+                self._queue_head.append(next_request_id)
+                return None
+
+        except BaseException:
+            # Hand the request back, or it would stay in progress with nobody processing it.
             self._requests_in_progress.discard(next_request_id)
-            # This client still holds the lock, so no head listing returns the request; requeue it locally.
             self._queue_head.append(next_request_id)
-            return None
-
-        # If the request was already handled, skip it
-        if request.handled_at is not None:
-            logger.debug(
-                'Request fetched from the beginning of queue was already handled',
-                extra={'next_request_id': next_request_id},
-            )
-            self._requests_in_progress.discard(next_request_id)
-            return None
-
-        # `_get_or_hydrate_request` may return a request from the queue-head cache, which is populated by
-        # `list_and_lock_head` and only holds a partial request (no user data, no headers). Re-fetch it by ID to
-        # guarantee the caller gets the full request object.
-        request = await self._get_request_by_id(next_request_id)
-        if request is None:
-            logger.debug(
-                'Request fetched from the beginning of queue was not found in the RQ',
-                extra={'next_request_id': next_request_id},
-            )
-            self._requests_in_progress.discard(next_request_id)
-            self._queue_head.append(next_request_id)
-            return None
-
-        return request
+            raise
+        else:
+            return request
 
     async def mark_request_as_handled(self, request: Request) -> ProcessedRequest | None:
         """Specific implementation of this method for the RQ shared access mode."""
