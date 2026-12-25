@@ -280,6 +280,14 @@ async def test_request_list_open_name() -> None:
         pytest.param('http://non-english-chars-áíéåü.com', id='http-with-non-english-chars'),
         pytest.param('http://www.port.com:1234', id='http-with-port'),
         pytest.param('http://username:password@something.else.com', id='http-with-authentication'),
+        pytest.param('https://m.example.com/a', id='one-letter-subdomain'),
+        pytest.param("https://example.com?name=O'Brien&page=2", id='query-after-host'),
+        pytest.param('https://example.com#/list', id='fragment-after-host'),
+        pytest.param('https://example.com:8080?id=1', id='query-after-port'),
+        pytest.param("https://example.com/Rubik's_Cube", id='apostrophe-in-path'),
+        pytest.param('https://example.com/a*b', id='asterisk-in-path'),
+        pytest.param('https://xn--e1afmkfd.xn--p1ai/a', id='punycode-tld'),
+        pytest.param('https://example.\u0440\u0444/a', id='non-latin-tld'),
     ],
 )
 def test_url_no_commas_regex_true_positives(true_positive: str) -> None:
@@ -304,6 +312,22 @@ def test_url_no_commas_regex_false_positives(false_positive: str) -> None:
     example_string = f'Some text {false_positive} some more text'
     matches = list(re.findall(URL_NO_COMMAS_REGEX, example_string))
     assert len(matches) == 0
+
+
+@pytest.mark.parametrize(
+    ('text', 'url'),
+    [
+        pytest.param('Have you seen https://example.com? It is great.', 'https://example.com', id='question-mark'),
+        pytest.param("['https://example.com/a', 'b']", 'https://example.com/a', id='single-quotes'),
+        pytest.param("{'https://example.com/a': 1}", 'https://example.com/a', id='single-quotes-before-colon'),
+        pytest.param("<a href='https://example.com?id=1'>", 'https://example.com?id=1', id='single-quotes-after-query'),
+        pytest.param('**https://example.com/a**.', 'https://example.com/a', id='markdown-bold'),
+        pytest.param('https://example.com\u67e5\u770b', 'https://example.com', id='non-latin-text'),
+    ],
+)
+def test_url_no_commas_regex_surrounding_punctuation(text: str, url: str) -> None:
+    """Test that punctuation around a URL is not part of it."""
+    assert [match.group(0) for match in URL_NO_COMMAS_REGEX.finditer(text)] == [url]
 
 
 def test_url_no_commas_regex_multi_line() -> None:
