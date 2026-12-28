@@ -398,6 +398,70 @@ async def test_partial_unprocessed_commits_only_accepted_requests(access: str) -
     assert [request.unique_key for request in resent] == [rejected.unique_key]
 
 
+@pytest.mark.parametrize('access', [pytest.param('single', id='single'), pytest.param('shared', id='shared')])
+async def test_add_batch_retries_unprocessed_requests_until_accepted(
+    access: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Requests returned as unprocessed by the platform are retried with exponential backoff until accepted."""
+    client, api_client = _make_single_client() if access == 'single' else _make_shared_client()
+    api_client.list_requests = AsyncMock(return_value=SimpleNamespace(items=[]))
+    first = Request.from_url('https://example.com/first')
+    second = Request.from_url('https://example.com/second')
+
+    sleep_delays: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        sleep_delays.append(delay)
+
+    monkeypatch.setattr(asyncio, 'sleep', fake_sleep)
+    api_client.batch_add_requests = AsyncMock(
+        side_effect=[
+            _batch_result(processed=[first], unprocessed=[second]),
+            _batch_result(processed=[second]),
+        ]
+    )
+
+    response = await client.add_batch_of_requests([first, second])
+
+    assert [processed.unique_key for processed in response.processed_requests] == [first.unique_key, second.unique_key]
+    assert response.unprocessed_requests == []
+    assert api_client.batch_add_requests.await_count == 2
+    assert sleep_delays == [0.5]
+    assert client.metadata.total_request_count == 2
+    assert client.metadata.pending_request_count == 2
+
+
+@pytest.mark.parametrize('access', [pytest.param('single', id='single'), pytest.param('shared', id='shared')])
+async def test_add_batch_preserves_partial_commit_when_retry_raises(
+    access: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When a retry of unprocessed requests fails after a partial commit, accepted items stay committed."""
+    client, api_client = _make_single_client() if access == 'single' else _make_shared_client()
+    api_client.list_requests = AsyncMock(return_value=SimpleNamespace(items=[]))
+    accepted = Request.from_url('https://example.com/accepted')
+    rejected = Request.from_url('https://example.com/rejected')
+
+    async def fake_sleep(_delay: float) -> None:
+        return None
+
+    monkeypatch.setattr(asyncio, 'sleep', fake_sleep)
+    api_client.batch_add_requests = AsyncMock(
+        side_effect=[
+            _batch_result(processed=[accepted], unprocessed=[rejected]),
+            RuntimeError('transient retry failure'),
+        ]
+    )
+
+    response = await client.add_batch_of_requests([accepted, rejected])
+
+    assert [processed.unique_key for processed in response.processed_requests] == [accepted.unique_key]
+    assert [unprocessed.unique_key for unprocessed in response.unprocessed_requests] == [rejected.unique_key]
+    assert unique_key_to_request_id(accepted.unique_key) in client._requests_cache
+    assert unique_key_to_request_id(rejected.unique_key) not in client._requests_cache
+
+
 async def test_single_skips_request_batch_add_reported_already_handled() -> None:
     """A request the platform reports as already handled is not cached, and `fetch_next_request()` returns `None`."""
     client, api_client = _make_single_client()

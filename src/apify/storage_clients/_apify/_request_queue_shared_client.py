@@ -13,6 +13,8 @@ from crawlee.storage_clients.models import AddRequestsResponse, ProcessedRequest
 
 from ._models import ApifyRequestQueueMetadata, CachedRequest, RequestQueueHead
 from ._utils import (
+    MAX_UNPROCESSED_REQUESTS_RETRIES,
+    UNPROCESSED_REQUESTS_RETRY_DELAY_SECS,
     resolve_awaited_in_flight,
     settle_pending_addition,
     to_crawlee_request,
@@ -23,6 +25,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Sequence
 
     from apify_client._resource_clients import RequestQueueClientAsync
+    from crawlee.storage_clients.models import UnprocessedRequest
 
     from apify import Request
 
@@ -130,6 +133,66 @@ class ApifyRequestQueueSharedClient:
     ) -> AddRequestsResponse:
         """Specific implementation of this method for the RQ shared access mode."""
         loop = asyncio.get_running_loop()
+        pending_requests = list(requests)
+        all_processed_requests: list[ProcessedRequest] = []
+        seen_processed_keys: set[str] = set()
+        sticky_unprocessed: list[UnprocessedRequest] = []
+        unprocessed_by_key: dict[str, UnprocessedRequest] = {}
+        final_unprocessed: list[UnprocessedRequest] = []
+        has_committed = False
+
+        for attempt in range(MAX_UNPROCESSED_REQUESTS_RETRIES + 1):
+            if not pending_requests:
+                break
+
+            (
+                processed_this_attempt,
+                attempt_unprocessed,
+                retryable_keys,
+                committed_any,
+                attempt_failed,
+            ) = await self._add_batch_attempt(
+                pending_requests,
+                forefront=forefront,
+                loop=loop,
+                has_committed=has_committed,
+                unprocessed_by_key=unprocessed_by_key,
+                seen_processed_keys=seen_processed_keys,
+            )
+            has_committed = has_committed or committed_any
+            all_processed_requests.extend(processed_this_attempt)
+
+            pending_keys = {request.unique_key for request in pending_requests}
+            next_retry_keys = retryable_keys & pending_keys
+            sticky_unprocessed.extend(u for u in attempt_unprocessed if u.unique_key not in next_retry_keys)
+            final_unprocessed = [u for u in attempt_unprocessed if u.unique_key in next_retry_keys]
+            unprocessed_by_key.update({u.unique_key: u for u in final_unprocessed})
+
+            if attempt_failed:
+                break
+
+            pending_requests = [request for request in pending_requests if request.unique_key in next_retry_keys]
+            if not pending_requests:
+                break
+            if attempt < MAX_UNPROCESSED_REQUESTS_RETRIES:
+                await asyncio.sleep(UNPROCESSED_REQUESTS_RETRY_DELAY_SECS * (2**attempt))
+
+        return AddRequestsResponse(
+            unprocessed_requests=[*sticky_unprocessed, *final_unprocessed],
+            processed_requests=all_processed_requests,
+        )
+
+    async def _add_batch_attempt(
+        self,
+        pending_requests: list[Request],
+        *,
+        forefront: bool,
+        loop: asyncio.AbstractEventLoop,
+        has_committed: bool,
+        unprocessed_by_key: dict[str, UnprocessedRequest],
+        seen_processed_keys: set[str],
+    ) -> tuple[list[ProcessedRequest], list[UnprocessedRequest], set[str], bool, bool]:
+        """Execute one batch-add attempt."""
         # Do not try to add previously added requests to avoid pointless expensive calls to API
         new_requests: list[Request] = []
         already_present_requests: list[ProcessedRequest] = []
@@ -137,7 +200,7 @@ class ApifyRequestQueueSharedClient:
         # re-sending them, as (request, that call's in-flight future) pairs.
         awaited_in_flight: list[tuple[Request, asyncio.Future[bool]]] = []
 
-        for request in requests:
+        for request in pending_requests:
             request_id = unique_key_to_request_id(request.unique_key)
             if self._requests_cache.get(request_id):
                 # We are not sure if it was already handled at this point, and it is not worth calling API for it.
@@ -162,13 +225,14 @@ class ApifyRequestQueueSharedClient:
                 new_requests.append(request)
                 self._requests_being_added[request_id] = loop.create_future()
 
+        attempt_failed = False
+        committed_request_ids: set[str] = set()
         if new_requests:
             # Prepare requests for API by converting to the client model.
             api_requests = [
                 RequestWithoutId.model_validate(request.model_dump(by_alias=True)) for request in new_requests
             ]
 
-            committed_request_ids: set[str] = set()
             try:
                 # Send requests to API.
                 batch_response = await self._api_client.batch_add_requests(
@@ -177,13 +241,15 @@ class ApifyRequestQueueSharedClient:
                 )
 
                 batch_response_dict = batch_response.model_dump(by_alias=True)
-                api_response = AddRequestsResponse.model_validate(batch_response_dict)
+                attempt_response = AddRequestsResponse.model_validate(batch_response_dict)
 
                 # Commit only the requests the platform actually accepted to the local dedup cache. Caching after
                 # the call succeeds (not before) keeps a failed call from poisoning the cache and silently
                 # deduplicating a later retry of the same request.
-                unprocessed_unique_keys = {request.unique_key for request in api_response.unprocessed_requests}
-                processed_by_unique_key = {request.unique_key: request for request in api_response.processed_requests}
+                unprocessed_unique_keys = {request.unique_key for request in attempt_response.unprocessed_requests}
+                processed_by_unique_key = {
+                    request.unique_key: request for request in attempt_response.processed_requests
+                }
                 for request in new_requests:
                     if request.unique_key in unprocessed_unique_keys:
                         continue
@@ -202,7 +268,18 @@ class ApifyRequestQueueSharedClient:
                     committed_request_ids.add(request_id)
 
                 # Add the locally known already present processed requests based on the local cache.
-                api_response.processed_requests.extend(already_present_requests)
+                attempt_response.processed_requests.extend(already_present_requests)
+            except Exception:
+                if not has_committed or not all(r.unique_key in unprocessed_by_key for r in new_requests):
+                    raise
+                attempt_failed = True
+                logger.exception(
+                    'Failed to retry unprocessed requests after partial commit; returning remaining unprocessed.'
+                )
+                attempt_response = AddRequestsResponse(
+                    unprocessed_requests=[unprocessed_by_key[request.unique_key] for request in new_requests],
+                    processed_requests=already_present_requests,
+                )
             finally:
                 # Release the in-flight markers we registered. Committed requests tell concurrent callers the
                 # request reached the platform; everything else (unprocessed, API error, cancellation) tells them
@@ -214,30 +291,49 @@ class ApifyRequestQueueSharedClient:
                     )
 
         else:
-            api_response = AddRequestsResponse.model_validate(
-                {'unprocessedRequests': [], 'processedRequests': already_present_requests}
+            attempt_response = AddRequestsResponse(
+                unprocessed_requests=[],
+                processed_requests=already_present_requests,
             )
 
+        # Only requests returned unprocessed by the platform API are retried; concurrent in-flight failures
+        # folded in below are returned directly to the caller without triggering extra API calls.
+        retryable_keys = {request.unique_key for request in attempt_response.unprocessed_requests}
+
         # Fold in requests a concurrent call was already adding.
-        await resolve_awaited_in_flight(awaited_in_flight, api_response)
+        await resolve_awaited_in_flight(awaited_in_flight, attempt_response)
+
+        unprocessed_keys = {request.unique_key for request in attempt_response.unprocessed_requests}
+        processed_this_attempt = [
+            processed
+            for processed in attempt_response.processed_requests
+            if processed.unique_key not in unprocessed_keys and processed.unique_key not in seen_processed_keys
+        ]
+        seen_processed_keys.update(processed.unique_key for processed in processed_this_attempt)
 
         logger.debug(
             'Tried to add new requests: %d, succeeded to add new requests: %d, skipped already present requests: %d',
             len(new_requests),
-            len(api_response.processed_requests) - len(already_present_requests),
+            sum(1 for processed in processed_this_attempt if not processed.was_already_present),
             len(already_present_requests),
         )
 
         # Update assumed total count for newly added requests.
-        new_request_count = 0
-        for processed_request in api_response.processed_requests:
-            if not processed_request.was_already_present and not processed_request.was_already_handled:
-                new_request_count += 1
-
+        new_request_count = sum(
+            1
+            for processed in processed_this_attempt
+            if not processed.was_already_present and not processed.was_already_handled
+        )
         self.metadata.total_request_count += new_request_count
         self.metadata.pending_request_count += new_request_count
 
-        return api_response
+        return (
+            processed_this_attempt,
+            attempt_response.unprocessed_requests,
+            retryable_keys,
+            bool(committed_request_ids),
+            attempt_failed,
+        )
 
     async def get_request(self, unique_key: str) -> Request | None:
         """Specific implementation of this method for the RQ shared access mode."""
