@@ -179,8 +179,8 @@ importers:
   .:
     dependencies:
       '@apify/docs-theme':
-        specifier: ^1.0.301
-        version: 1.0.301(bf69a66fe8ec2e9e87ee04b6a1d7ada0)
+        specifier: ^1.0.303
+        version: 1.0.303(ea90850b151017f7c1e372f0a70025bc)
       '@apify/docusaurus-plugin-typedoc-api':
         specifier: ^5.1.17
         version: 5.1.17(cadc10fa30a74aafc0e46c9ca90ca20d)
@@ -402,14 +402,15 @@ packages:
   '@algolia/transporter@4.27.0':
     resolution: {integrity: sha512-PvSbELU4VjN3xSX79ki+zIdOGhTxyJXWvRDzkUjfTx2iNfPWDdTjzKbP1o+268coJztxrkuBwJz90Urek7o1Kw==}
 
-  '@apify/docs-search-modal@1.4.0':
-    resolution: {integrity: sha512-q9ovdlOTzU0u9Ed4/zvKc9aU/2D3D6S5LBXFyVc16epff7Melkuo70JrDkdFd9VD+lZf7pOy+LHhDyrJ8ifa1A==}
+  '@apify/docs-search-modal@2.0.0':
+    resolution: {integrity: sha512-35eEaEmr0oS/pd8Flhig1LzlC9OoGgQ1uwn28BYxI0bmxD89VtkBM8ic9zJuLS70voe5PJ2YL0Ox1tYS7jnEYA==}
     peerDependencies:
-      react: '> 18.0.0'
-      react-dom: '> 18.0.0'
+      '@apify/ui-library': ^1.172.0 || ^2.0.0
+      react: ^19.0.0
+      react-dom: ^19.0.0
 
-  '@apify/docs-theme@1.0.301':
-    resolution: {integrity: sha512-b+FJ+iiAECbEsb6clRvBZV7CnT6FR2GSXjdQrGoycQIFXDH0jhYYjEU92g5KmrJFQPSkkKVAkGt3H131xUT4sw==}
+  '@apify/docs-theme@1.0.303':
+    resolution: {integrity: sha512-+OHoGE2S8NlN0M1Yy1qJar9tO797hmoQKNnRrzmgIEbnm1I0FaSw2EQDVOIMlhnceYUakbzE2JQlozl/fSEN1g==}
     peerDependencies:
       clsx: '*'
       react: '*'
@@ -1951,14 +1952,8 @@ packages:
   '@emotion/sheet@1.4.0':
     resolution: {integrity: sha512-fTBW9/8r2w3dXWYM4HCB1Rdp8NLibOw2+XELH5m5+AkWiL/KqYX6dc0kKYlaYyKjrQ6ds33MCdMPEwgs2z1rqg==}
 
-  '@emotion/stylis@0.8.5':
-    resolution: {integrity: sha512-h6KtPihKFn3T9fuIrwvXXUOwlx3rfUvfZIcP5a6rh8Y7zjE3O06hT5Ss4S/YI1AYhuZ1kjaE/5EaOOI2NqSylQ==}
-
   '@emotion/unitless@0.10.0':
     resolution: {integrity: sha512-dFoMUuQA20zvtVTuxZww6OHoJYgrzfKM1t52mVySDJnMSEa08ruEvdYQbhvyu6soU+NeLVd3yKfTfT0NeV6qGg==}
-
-  '@emotion/unitless@0.7.5':
-    resolution: {integrity: sha512-OWORNpfjMsSSUBVrRBVGECkhWcULOAJz9ZW8uK9qgxD+87M7jHRcvh/A96XXNhXTLmKcoYSQtBEX7lHMO7YRwg==}
 
   '@emotion/use-insertion-effect-with-fallbacks@1.2.0':
     resolution: {integrity: sha512-yJMtVdH59sxi/aVJBpk9FQq+OR8ll5GT8oWd57UpeaKEVGab41JWaCFA7FRLoMLloOZF/c/wsPoe+bfGmRKgDg==}
@@ -3807,12 +3802,6 @@ packages:
     peerDependencies:
       '@babel/core': ^7.4.0 || ^8.0.0-0 <8.0.0
 
-  babel-plugin-styled-components@2.4.0:
-    resolution: {integrity: sha512-voX7iwsNe4HyIwACtfeDSeUlbTo8ftFVdAa+oAFo19deENH8dTfeVD/W3b5V0gHkUsuAp4l9fz5hGeNLJZAGCw==}
-    peerDependencies:
-      '@babel/core': ^7.0.0 || ^8.0.0
-      styled-components: '>= 2'
-
   bail@2.0.2:
     resolution: {integrity: sha512-0xO6mYd7JB2YesxDKplafRpsiOzPt9V02ddPCLbY1xYGPOX24NTyN50qnUxgCPcSoYMhKpAuBTjQoRZCAkUDRw==}
 
@@ -4818,10 +4807,6 @@ packages:
 
   handle-thing@2.0.1:
     resolution: {integrity: sha512-9Qn4yBxelxoh2Ow62nP+Ka/kMnOXRi8BXnRaUwezLNhqelnN49xKz4F/dPP8OYLxLxq6JDtZb2i9XznUQbNPTg==}
-
-  has-flag@3.0.0:
-    resolution: {integrity: sha512-sKJf1+ceQBr4SMkvQnBDNDtf4TXpVhVGateu0t918bl30FnbE2m4vNLX+VWe/dpjlb+HugGYzW7uQXH98HPEYw==}
-    engines: {node: '>=4'}
 
   has-flag@4.0.0:
     resolution: {integrity: sha512-EykJT/Q1KjTWctppgIAgfSO0tKVuZUjhgMr17kqTumMl6Afv3EISleU7qZUzoXDFTAHTDC4NOoG/ZxU3EvlMPQ==}
@@ -7286,14 +7271,6 @@ packages:
   style-to-object@2.0.4:
     resolution: {integrity: sha512-ZZWe86ddIgJfBZ6ebn4te2Ahz92lSkuV8UyticLZI0ODtaO6fGI/dY9onoLWT9Ybd6TVfTHUtDo+eS2l1K5vaw==}
 
-  styled-components@5.3.11:
-    resolution: {integrity: sha512-uuzIIfnVkagcVHv9nE0VPlHPSCmXIUGKfJ42LNjxCCTDTL5sgnJ8Z7GZBq0EnLYGln77tPpEpExt2+qa+cZqSw==}
-    engines: {node: '>=10'}
-    peerDependencies:
-      react: '>= 16.8.0'
-      react-dom: '>= 16.8.0'
-      react-is: '>= 16.8.0'
-
   styled-components@6.7.0:
     resolution: {integrity: sha512-bXQPHHWVSyNtLfCd8GM4yg4i5Cq+y7pDuj5gs/hm5+3vQ3G4QieAQ9QybKl4p1THR3qqEiDa/w4kqVDjZ/sO5Q==}
     engines: {node: '>= 16'}
@@ -7321,10 +7298,6 @@ packages:
 
   stylis@4.3.6:
     resolution: {integrity: sha512-yQ3rwFWRfwNUY7H5vpU0wfdkNSnvnJinhF9830Swlaxl03zsOjCfmX0ugac+3LtK0lYSgwL/KXc8oYL3mG4YFQ==}
-
-  supports-color@5.5.0:
-    resolution: {integrity: sha512-QjVjwdXIt408MIiAqCX4oUKsgU2EqAGzs2Ppkm4aQYbjm+ZEWEcW4SfFNTr4uMNZma0ey4f5lgLrkB0aX0QMow==}
-    engines: {node: '>=4'}
 
   supports-color@7.2.0:
     resolution: {integrity: sha512-qpCAvRl9stuOHveKsn7HncJRvv501qIacKzQlO/+Lwxc9+0q2wLyv4Dfvt80/DPn2pqOBsJdDiogXGR9+OvwRw==}
@@ -8081,31 +8054,25 @@ snapshots:
       '@algolia/logger-common': 4.27.0
       '@algolia/requester-common': 4.27.0
 
-  '@apify/docs-search-modal@1.4.0(@algolia/client-search@5.68.0)(@babel/core@7.29.21(supports-color@8.1.1))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react-is@16.13.1)(react@19.3.1)(search-insights@2.17.3)(supports-color@8.1.1)':
+  '@apify/docs-search-modal@2.0.0(@algolia/client-search@5.68.0)(@apify/ui-library@1.181.2(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(styled-components@6.7.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(supports-color@8.1.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(search-insights@2.17.3)':
     dependencies:
       '@algolia/autocomplete-js': 1.19.15(@algolia/client-search@5.68.0)(algoliasearch@4.27.0)(search-insights@2.17.3)
       '@algolia/autocomplete-theme-classic': 1.19.15
-      '@apify/ui-library': 1.181.2(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(styled-components@5.3.11(@babel/core@7.29.21(supports-color@8.1.1))(react-dom@19.3.1(react@19.3.1))(react-is@16.13.1)(react@19.3.1))(supports-color@8.1.1)
+      '@apify/ui-library': 1.181.2(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(styled-components@6.7.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(supports-color@8.1.1)
       algoliasearch: 4.27.0
       html-entities: 2.6.2
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)
       react-hotkeys-hook: 4.6.2(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       react-icons: 4.12.0(react@19.3.1)
-      styled-components: 5.3.11(@babel/core@7.29.21(supports-color@8.1.1))(react-dom@19.3.1(react@19.3.1))(react-is@16.13.1)(react@19.3.1)
     transitivePeerDependencies:
       - '@algolia/client-search'
-      - '@babel/core'
-      - '@types/react'
-      - '@types/react-dom'
       - preact-render-to-string
-      - react-is
       - search-insights
-      - supports-color
 
-  '@apify/docs-theme@1.0.301(bf69a66fe8ec2e9e87ee04b6a1d7ada0)':
+  '@apify/docs-theme@1.0.303(ea90850b151017f7c1e372f0a70025bc)':
     dependencies:
-      '@apify/docs-search-modal': 1.4.0(@algolia/client-search@5.68.0)(@babel/core@7.29.21(supports-color@8.1.1))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react-is@16.13.1)(react@19.3.1)(search-insights@2.17.3)(supports-color@8.1.1)
+      '@apify/docs-search-modal': 2.0.0(@algolia/client-search@5.68.0)(@apify/ui-library@1.181.2(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(styled-components@6.7.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(supports-color@8.1.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(search-insights@2.17.3)
       '@apify/ui-icons': 1.62.2(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@apify/ui-library': 1.181.2(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(styled-components@6.7.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(supports-color@8.1.1)
       '@docusaurus/theme-common': 3.10.2(3ae702576d27d75d60d6d43916816221)
@@ -8145,7 +8112,6 @@ snapshots:
       - lightningcss
       - postcss
       - preact-render-to-string
-      - react-is
       - search-insights
       - sharp
       - styled-components
@@ -8187,43 +8153,6 @@ snapshots:
       clsx: 2.1.1
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)
-
-  '@apify/ui-library@1.181.2(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(styled-components@5.3.11(@babel/core@7.29.21(supports-color@8.1.1))(react-dom@19.3.1(react@19.3.1))(react-is@16.13.1)(react@19.3.1))(supports-color@8.1.1)':
-    dependencies:
-      '@apify/ui-icons': 1.62.2(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
-      '@floating-ui/react': 0.27.20(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
-      '@floating-ui/react-dom': 2.1.10(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
-      '@radix-ui/react-checkbox': 1.4.7(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
-      '@radix-ui/react-collapsible': 1.2.7(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
-      '@radix-ui/react-dialog': 1.1.15(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
-      '@radix-ui/react-dropdown-menu': 2.3.2(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
-      '@radix-ui/react-radio-group': 1.5.7(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
-      '@radix-ui/react-switch': 1.4.7(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
-      '@react-hook/resize-observer': 2.0.2(react@19.3.1)
-      clsx: 2.1.1
-      dayjs: 1.11.9
-      emoji-regex: 9.2.2
-      fast-average-color: 9.6.0
-      history: 5.3.0
-      lodash: 4.18.1
-      prism-react-renderer: 2.4.1(react@19.3.1)
-      prismjs: 1.30.0
-      react: 19.3.1
-      react-dom: 19.3.1(react@19.3.1)
-      react-markdown: 10.1.0(@types/react@19.3.4)(react@19.3.1)(supports-color@8.1.1)
-      react-select: 5.10.2(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@8.1.1)
-      rehype-raw: 7.0.0
-      rehype-sanitize: 6.0.0
-      remark-gfm: 4.0.1(supports-color@8.1.1)
-      remark-toc: 9.0.0
-      slugify: 1.6.9
-      style-to-object: 1.0.14
-      styled-components: 5.3.11(@babel/core@7.29.21(supports-color@8.1.1))(react-dom@19.3.1(react@19.3.1))(react-is@16.13.1)(react@19.3.1)
-      unist-util-visit: 5.2.0
-    transitivePeerDependencies:
-      - '@types/react'
-      - '@types/react-dom'
-      - supports-color
 
   '@apify/ui-library@1.181.2(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(styled-components@6.7.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(supports-color@8.1.1)':
     dependencies:
@@ -8347,13 +8276,6 @@ snapshots:
     dependencies:
       '@babel/helper-skip-transparent-expression-wrappers': 7.29.17(supports-color@8.1.1)
       '@babel/traverse': 7.29.20(supports-color@8.1.1)
-      '@babel/types': 7.29.20
-    transitivePeerDependencies:
-      - supports-color
-
-  '@babel/helper-module-imports@7.29.17(supports-color@5.5.0)':
-    dependencies:
-      '@babel/traverse': 7.29.20(supports-color@5.5.0)
       '@babel/types': 7.29.20
     transitivePeerDependencies:
       - supports-color
@@ -9013,18 +8935,6 @@ snapshots:
       '@babel/code-frame': 7.29.20
       '@babel/parser': 7.29.21
       '@babel/types': 7.29.20
-
-  '@babel/traverse@7.29.20(supports-color@5.5.0)':
-    dependencies:
-      '@babel/code-frame': 7.29.20
-      '@babel/generator': 7.29.21
-      '@babel/helper-globals': 7.29.17
-      '@babel/parser': 7.29.21
-      '@babel/template': 7.29.17
-      '@babel/types': 7.29.20
-      debug: 4.4.3(supports-color@5.5.0)
-    transitivePeerDependencies:
-      - supports-color
 
   '@babel/traverse@7.29.20(supports-color@8.1.1)':
     dependencies:
@@ -10861,11 +10771,7 @@ snapshots:
 
   '@emotion/sheet@1.4.0': {}
 
-  '@emotion/stylis@0.8.5': {}
-
   '@emotion/unitless@0.10.0': {}
-
-  '@emotion/unitless@0.7.5': {}
 
   '@emotion/use-insertion-effect-with-fallbacks@1.2.0(react@19.3.1)':
     dependencies:
@@ -12674,16 +12580,6 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  babel-plugin-styled-components@2.4.0(@babel/core@7.29.21(supports-color@8.1.1))(styled-components@5.3.11(@babel/core@7.29.21(supports-color@8.1.1))(react-dom@19.3.1(react@19.3.1))(react-is@16.13.1)(react@19.3.1))(supports-color@5.5.0):
-    dependencies:
-      '@babel/core': 7.29.21(supports-color@8.1.1)
-      '@babel/helper-annotate-as-pure': 7.29.17
-      '@babel/helper-module-imports': 7.29.17(supports-color@5.5.0)
-      picomatch: 4.0.7
-      styled-components: 5.3.11(@babel/core@7.29.21(supports-color@8.1.1))(react-dom@19.3.1(react@19.3.1))(react-is@16.13.1)(react@19.3.1)
-    transitivePeerDependencies:
-      - supports-color
-
   bail@2.0.2: {}
 
   balanced-match@1.0.2: {}
@@ -13230,12 +13126,6 @@ snapshots:
     optionalDependencies:
       supports-color: 8.1.1
 
-  debug@4.4.3(supports-color@5.5.0):
-    dependencies:
-      ms: 2.1.3
-    optionalDependencies:
-      supports-color: 5.5.0
-
   debug@4.4.3(supports-color@8.1.1):
     dependencies:
       ms: 2.1.3
@@ -13754,8 +13644,6 @@ snapshots:
       duplexer: 0.1.2
 
   handle-thing@2.0.1: {}
-
-  has-flag@3.0.0: {}
 
   has-flag@4.0.0: {}
 
@@ -16885,24 +16773,6 @@ snapshots:
     dependencies:
       inline-style-parser: 0.2.11
 
-  styled-components@5.3.11(@babel/core@7.29.21(supports-color@8.1.1))(react-dom@19.3.1(react@19.3.1))(react-is@16.13.1)(react@19.3.1):
-    dependencies:
-      '@babel/helper-module-imports': 7.29.17(supports-color@5.5.0)
-      '@babel/traverse': 7.29.20(supports-color@5.5.0)
-      '@emotion/is-prop-valid': 1.4.0
-      '@emotion/stylis': 0.8.5
-      '@emotion/unitless': 0.7.5
-      babel-plugin-styled-components: 2.4.0(@babel/core@7.29.21(supports-color@8.1.1))(styled-components@5.3.11(@babel/core@7.29.21(supports-color@8.1.1))(react-dom@19.3.1(react@19.3.1))(react-is@16.13.1)(react@19.3.1))(supports-color@5.5.0)
-      css-to-react-native: 3.2.0
-      hoist-non-react-statics: 3.3.2
-      react: 19.3.1
-      react-dom: 19.3.1(react@19.3.1)
-      react-is: 16.13.1
-      shallowequal: 1.1.0
-      supports-color: 5.5.0
-    transitivePeerDependencies:
-      - '@babel/core'
-
   styled-components@6.7.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1):
     dependencies:
       '@emotion/is-prop-valid': 1.4.0
@@ -16923,10 +16793,6 @@ snapshots:
   stylis@4.2.0: {}
 
   stylis@4.3.6: {}
-
-  supports-color@5.5.0:
-    dependencies:
-      has-flag: 3.0.0
 
   supports-color@7.2.0:
     dependencies:
