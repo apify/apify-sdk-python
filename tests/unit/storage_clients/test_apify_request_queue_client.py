@@ -897,6 +897,83 @@ async def test_fetch_next_request_retries_uncached_request_not_found_yet() -> No
     assert third.unique_key == evicted.unique_key
 
 
+@pytest.mark.parametrize(
+    'error',
+    [
+        pytest.param(ConnectionError('Connection lost'), id='failed'),
+        pytest.param(asyncio.CancelledError(), id='cancelled'),
+    ],
+)
+@pytest.mark.parametrize(
+    'access',
+    [
+        pytest.param('single', id='single'),
+        pytest.param('shared', id='shared'),
+    ],
+)
+async def test_fetch_next_request_hands_back_request_when_read_fails(access: str, error: BaseException) -> None:
+    """A request whose read raises is fetched again after the rest of the RQ."""
+    client, api_client = _make_single_client() if access == 'single' else _make_shared_client()
+    failing = Request.from_url('https://example.com/1')
+    other = Request.from_url('https://example.com/2')
+    future = datetime.now(tz=UTC) + timedelta(seconds=180)
+
+    # Both requests are listed once, so the failing one can only come back from the local head.
+    api_client.list_head = AsyncMock(
+        side_effect=chain([_head(_head_item(failing), _head_item(other))], repeat(_head()))
+    )
+    api_client.list_and_lock_head = AsyncMock(
+        side_effect=chain(
+            [
+                _locked_head(
+                    [_locked_item(failing, lock_expires_at=future), _locked_item(other, lock_expires_at=future)]
+                )
+            ],
+            repeat(_empty_locked_head(queue_has_locked_requests=True)),
+        )
+    )
+    api_client.get_request = AsyncMock(
+        side_effect=[error, _client_request(other, handled_at=None), _client_request(failing, handled_at=None)]
+    )
+
+    with pytest.raises(type(error)):
+        await client.fetch_next_request()
+    second = await client.fetch_next_request()
+    third = await client.fetch_next_request()
+
+    assert second is not None
+    assert second.unique_key == other.unique_key
+    assert third is not None
+    assert third.unique_key == failing.unique_key
+    read_ids = [call.args[0] for call in api_client.get_request.await_args_list]
+    assert read_ids == [unique_key_to_request_id(request.unique_key) for request in (failing, other, failing)]
+
+
+async def test_fetch_next_request_hands_back_request_when_lock_prolong_is_cancelled() -> None:
+    """A request whose fetch is cancelled while its lock is prolonged is returned by the next fetch."""
+    client, api_client = _make_shared_client()
+    request = Request.from_url('https://example.com/1')
+    now = datetime.now(tz=UTC)
+
+    api_client.list_and_lock_head = AsyncMock(
+        side_effect=chain(
+            [_locked_head([_locked_item(request, lock_expires_at=now + timedelta(seconds=30))])],
+            repeat(_empty_locked_head(queue_has_locked_requests=True)),
+        )
+    )
+    api_client.get_request = AsyncMock(return_value=_client_request(request, handled_at=None))
+    api_client.prolong_request_lock = AsyncMock(
+        side_effect=[asyncio.CancelledError(), RequestLockInfo(lock_expires_at=now + timedelta(seconds=180))]
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        await client.fetch_next_request()
+    fetched = await client.fetch_next_request()
+
+    assert fetched is not None
+    assert fetched.unique_key == request.unique_key
+
+
 async def test_is_finished_false_while_request_in_progress() -> None:
     """`is_finished` stays False while a fetched request is still in progress, even if the head lists empty."""
     client, api_client = _make_shared_client()
