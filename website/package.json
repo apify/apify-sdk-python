@@ -44,9 +44,9 @@
         "markdownlint": "^0.42.2",
         "markdownlint-cli": "^0.50.1",
         "oxfmt": "^0.80.0",
-        "oxlint": "^1.99.0",
+        "oxlint": "^1.100.0",
         "oxlint-tsgolint": "^7.1.2000",
-        "rimraf": "^6.1.6",
+        "rimraf": "^6.1.7",
         "typescript": "^6.0.3"
     },
     "packageManager": "pnpm@12.21.0"
