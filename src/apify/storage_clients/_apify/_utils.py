@@ -21,6 +21,10 @@ if TYPE_CHECKING:
     from apify import Configuration
 
 
+MAX_UNPROCESSED_REQUESTS_RETRIES = 3
+UNPROCESSED_REQUESTS_RETRY_DELAY_SECS = 0.5
+
+
 def unique_key_to_request_id(unique_key: str, *, request_id_length: int = 15) -> str:
     """Generate a deterministic request ID based on a unique key.
 
